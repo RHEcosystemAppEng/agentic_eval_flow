@@ -16,6 +16,7 @@ from pydantic import ValidationError
 
 from abevalflow.config.runtime import ConfigurationError, resolve_config
 from abevalflow.execution.runtime import RuntimeUnavailable
+from abevalflow.results.diagnostics import exception_reason
 
 
 def workflow_options(parser: argparse.ArgumentParser) -> None:
@@ -413,10 +414,10 @@ def main(argv: list[str] | None = None) -> int:
             print("Run directory already exists; choose a new --output or --run-id", file=sys.stderr)
         return 2
     except (OSError, ValueError) as exc:
-        print(f"Unable to execute command ({type(exc).__name__})", file=sys.stderr)
+        print(f"{args.command} failed — {exception_reason(exc)}", file=sys.stderr)
         return 2
     except Exception as exc:
-        print(f"Runtime failure ({type(exc).__name__})", file=sys.stderr)
+        print(f"{args.command} failed — {exception_reason(exc)}", file=sys.stderr)
         return 3
     finally:
         if previous_term is not None:

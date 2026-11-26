@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import sys
+import time
 from datetime import UTC, datetime
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 
 from abevalflow.config.runtime import RuntimeConfig
+from abevalflow.results.diagnostics import EvidenceError, exception_reason, one_line
 from abevalflow.results.run import RunResult, StepResult, write_json
 from abevalflow.workflow.operations import Operations
 from abevalflow.workflow.planning import build_plan, public_config
@@ -38,6 +41,9 @@ def execute_step(config: RuntimeConfig, result: RunResult, name: str, operations
     tier = 1 if name in {"structure", "security", "quality", "skill-review"} else 2
     if name in {"prepare", "report"}:
         tier = None
+    context = f"[{config.plugin + '/' if config.plugin else ''}{result.skill} {result.run_id}]"
+    tier_label = f"Tier {tier} " if tier else ""
+    started = time.monotonic()
     prior = {s.name: s for s in result.steps}
     reason = ""
     if name != "prepare" and name != "report":
@@ -69,6 +75,7 @@ def execute_step(config: RuntimeConfig, result: RunResult, name: str, operations
     if reason:
         step = StepResult(name=name, tier=tier, status="skipped", verdict="unavailable", reason=reason)
     else:
+        print(f"{context} {tier_label}{name} started", file=sys.stderr, flush=True)
         try:
             step = operations.execute(name, result)
         except Exception as exc:
@@ -88,11 +95,20 @@ def execute_step(config: RuntimeConfig, result: RunResult, name: str, operations
                 status="error",
                 verdict="unavailable",
                 blocking=blocking,
-                reason=f"{name} failed ({type(exc).__name__})",
+                reason=exception_reason(exc),
                 details={"error_type": type(exc).__name__, "stop_batch": isinstance(exc, CleanupError)},
             )
     result.record(step)
     save_run(config, result)
+    level = f"{step.status}/{step.verdict} in {time.monotonic() - started:.1f}s"
+    reason = f" — {one_line(step.reason)}" if step.reason else ""
+    artifacts = [
+        str(Path(path).relative_to(config.output))
+        for path in step.artifacts
+        if Path(path).is_relative_to(config.output)
+    ]
+    evidence = f" (see {', '.join(artifacts)})" if artifacts else ""
+    print(f"{context} {tier_label}{name} {level}{reason}{evidence}", file=sys.stderr, flush=True)
     return step
 
 
@@ -112,6 +128,13 @@ def run(config: RuntimeConfig, *, operations: Operations | None = None) -> RunRe
 
             result.publication = publish(config, result)
             save_run(config, result)
+            for step in result.publication:
+                print(
+                    f"[{result.skill} {result.run_id}] publish/{step.name} {step.status}/{step.verdict} "
+                    f"{one_line(step.reason)}",
+                    file=sys.stderr,
+                    flush=True,
+                )
         return result
 
 
@@ -122,7 +145,7 @@ def load_run(directory: Path) -> tuple[RuntimeConfig, RunResult]:
     result = RunResult.model_validate_json((directory / "run.json").read_text())
     config = RuntimeConfig.model_validate(result.config)
     if directory.resolve() != config.output.resolve():
-        raise ValueError("Run directory does not match its manifest")
+        raise EvidenceError("Run directory does not match its manifest")
     return refresh_credentials(config), result
 
 
@@ -133,9 +156,9 @@ def phase(directory: Path, name: str, *, if_selected: bool = False) -> RunResult
         if name not in build_plan(config)["steps"]:
             if if_selected:
                 return result
-            raise ValueError(f"Phase {name} is not selected for this run")
+            raise EvidenceError(f"Phase {name} is not selected for this run")
         if any(s.name == name for s in result.steps):
-            raise ValueError(f"Phase {name} already has evidence; start a new run to execute it again")
+            raise EvidenceError(f"Phase {name} already has evidence; start a new run to execute it again")
         execute_step(config, result, name, Operations(config))
         if name == "report" and result.evidence_complete:
             result.completed_at = datetime.now(UTC)

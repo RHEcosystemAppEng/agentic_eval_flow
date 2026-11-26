@@ -8,6 +8,7 @@ import mimetypes
 from urllib.parse import urlparse
 
 from abevalflow.config.runtime import RuntimeConfig
+from abevalflow.results.diagnostics import EvidenceError, exception_reason
 from abevalflow.results.run import RunResult, StepResult, write_json
 
 
@@ -38,7 +39,7 @@ def publish(config: RuntimeConfig, result: RunResult) -> list[StepResult]:
                 from abevalflow.persistence.postgres import store_snapshot
 
                 if not config.database_url:
-                    raise ValueError("Postgres requires ABEVAL_DATABASE_URL or DATABASE_URL")
+                    raise EvidenceError("Postgres requires ABEVAL_DATABASE_URL or DATABASE_URL")
                 with database_connection(
                     config.database_url.get_secret_value(),
                     config.database_tls_route_host,
@@ -56,7 +57,7 @@ def publish(config: RuntimeConfig, result: RunResult) -> list[StepResult]:
                 path = config.output / "reports/scorecard.json"
                 scorecard = Scorecard.model_validate_json(path.read_text())
                 if not scorecard.policy.push_facts:
-                    raise ValueError("Compass requires gate_policy.push_facts in submission metadata")
+                    raise EvidenceError("Compass requires gate_policy.push_facts in submission metadata")
                 if config.metadata and config.metadata.gate_policy and config.metadata.gate_policy.push_facts:
                     scorecard.policy.push_facts = config.metadata.gate_policy.push_facts.model_copy(deep=True)
                 if config.compass_token:
@@ -67,7 +68,27 @@ def publish(config: RuntimeConfig, result: RunResult) -> list[StepResult]:
                 scorecard.policy.push_facts.bearer_token = "${COMPASS_API_TOKEN}"
                 write_json(path, scorecard.model_dump(mode="json"))
                 if not success:
-                    raise RuntimeError("One or more Compass facts could not be published")
+                    failed_refs = [
+                        fact.fact_ref
+                        for fact in (
+                            *scorecard.fact_push_results,
+                            *scorecard.certification_fact_push_results,
+                            *scorecard.skill_fact_push_results,
+                        )
+                        if not fact.success
+                    ]
+                    record(
+                        StepResult(
+                            name=destination,
+                            blocking=config.persistence_required,
+                            status="error",
+                            verdict="unavailable",
+                            reason=f"{len(failed_refs)} Compass fact(s) failed: {', '.join(failed_refs[:3])}",
+                            artifacts=[str(path)],
+                            details={"failed_fact_refs": failed_refs},
+                        )
+                    )
+                    continue
                 details = {}
             else:
                 raise ValueError(f"Unsupported persistence destination: {destination}")
@@ -80,7 +101,7 @@ def publish(config: RuntimeConfig, result: RunResult) -> list[StepResult]:
                     blocking=config.persistence_required,
                     status="error",
                     verdict="unavailable",
-                    reason=f"{destination} publication failed ({type(exc).__name__})",
+                    reason=f"{destination} publication failed: {exception_reason(exc)}",
                     details=exc.details if isinstance(exc, S3UploadError) else {},
                 )
             )
@@ -92,10 +113,10 @@ def publish_s3(config: RuntimeConfig, result: RunResult) -> dict:
     from minio import Minio
 
     if not (config.s3_endpoint and config.s3_access_key and config.s3_secret_key):
-        raise ValueError("S3 requires endpoint, access key, and secret key")
+        raise EvidenceError("S3 requires endpoint, access key, and secret key")
     parsed = urlparse(config.s3_endpoint if "://" in config.s3_endpoint else f"https://{config.s3_endpoint}")
     if parsed.username or parsed.password:
-        raise ValueError("Supply S3 credentials separately from the endpoint")
+        raise EvidenceError("Supply S3 credentials separately from the endpoint")
     client = Minio(
         parsed.netloc,
         access_key=config.s3_access_key.get_secret_value(),

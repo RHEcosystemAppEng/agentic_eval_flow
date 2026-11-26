@@ -20,6 +20,9 @@ COPY abevalflow /opt/agent-eval-harness/abevalflow
 RUN pip install --no-cache-dir --no-deps /opt/agent-eval-harness \
     && abeval --version \
     && python3 -c "from abevalflow.execution.runtime import resolve_runtime; resolve_runtime().validate()"
+RUN uv venv --no-python-downloads --python 3.12 /opt/skill-scanners \
+    && uv pip install --no-cache --python /opt/skill-scanners/bin/python 'skillsaw==0.23.0' 'skillspector==2.13.7' \
+    && ln -s /opt/skill-scanners/bin/skillsaw /opt/skill-scanners/bin/skillspector /usr/local/bin/
 ENV HOME=/workspace
 RUN mkdir -p /workspace /logs /tests /solution /harbor /installed-agent \
     && chgrp -R 0 /workspace /logs /tests /solution /harbor /installed-agent /opt/agent-eval-harness \

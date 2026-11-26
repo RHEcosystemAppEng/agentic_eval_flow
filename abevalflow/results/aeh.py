@@ -3,6 +3,7 @@
 import json
 import logging
 import statistics
+from collections import Counter
 from pathlib import Path
 from typing import Any
 
@@ -24,6 +25,43 @@ logger = logging.getLogger(__name__)
 
 
 _EXECUTION_KEYS = ("execution_mode", "agent", "n_cases", "n_failed", "wall_clock_s")
+
+
+def evaluation_reason(report: dict, threshold: float) -> str:
+    """Summarize policy and runtime evidence without logging judge response bodies."""
+    summary = report.get("summary", {})
+    reward = summary.get("treatment", {}).get("mean_reward")
+    measured = f"Treatment mean reward {reward:.3f}" if reward is not None else "Treatment mean reward unavailable"
+    parts = [summary.get("recommendation_reason") or f"{measured} (threshold {threshold:.3f})"]
+    if (report.get("pairwise") or {}).get("errors"):
+        parts.append(f"Pairwise judge errors: {report['pairwise']['errors']}")
+    for arm, trials in report.get("trials", {}).items():
+        execution = (report.get(arm) or {}).get("execution") or (report.get("execution") if arm == "treatment" else {})
+        if not trials and not execution:
+            continue
+        stats = summary.get(arm, {})
+        errors = Counter()
+        failures = Counter()
+        for trial in trials:
+            for name, judge in (trial.get("judges") or {}).items():
+                if _judge_errored(judge):
+                    errors[name] += 1
+                elif isinstance(judge, dict) and judge.get("value") is False:
+                    failures[name] += 1
+        description = f"{arm}: {stats.get('n_failed', 0)} failed case(s), {stats.get('n_errors', 0)} unscored"
+        for label, counts in (("judge errors", errors), ("failed checks", failures)):
+            if counts:
+                description += f", {label} " + ", ".join(f"{name} ({n})" for name, n in counts.most_common(4))
+        cases = [trial["trial_name"] for trial in trials if trial.get("reward") in (0, None)]
+        if cases:
+            description += f", cases {', '.join(cases[:3])}"
+        if execution and (execution.get("n_infra_errors") or execution.get("n_trial_errors")):
+            description += (
+                f", infrastructure errors {execution.get('n_infra_errors') or 0}, "
+                f"trial errors {execution.get('n_trial_errors') or 0}"
+            )
+        parts.append(description)
+    return "; ".join(parts)
 
 
 def _load_execution_metadata(run_dir: Path) -> dict[str, Any]:

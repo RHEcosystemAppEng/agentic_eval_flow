@@ -79,14 +79,18 @@ def test_skipped_tier_is_preserved_in_tekton_results(catalog, tmp_path):
     assert json.loads((results / "TEST_OUTPUT").read_text())["result"] == "SUCCESS"
 
 
-def test_missing_skill_is_recorded_and_later_skill_still_runs(catalog, tmp_path):
+def test_missing_skill_is_recorded_and_later_skill_still_runs(catalog, tmp_path, capsys):
     directory, result = run_batch(["pack/missing", "pack/demo"], batch_options(catalog, tmp_path), {})
     assert result.exit_code == 3
     assert [i.status for i in result.items] == ["error", "completed"]
     assert emit_results(directory, ["pack/missing", "pack/demo"], "abc123", {1}, set(), tmp_path / "results") == 1
     summary = json.loads((directory / "summary.json").read_text())
     assert summary["items"][0]["tier1"]["result"] == "ERROR"
+    assert "Skill directory must contain SKILL.md" in summary["items"][0]["tier1"]["note"]
     assert summary["items"][1]["tier1"]["result"] == "SUCCESS"
+    task_log = capsys.readouterr().err
+    assert "[pack/missing" in task_log
+    assert "runs/0000/run.json" in task_log
 
 
 def test_cleanup_failure_stops_batch_but_preserves_finalization(catalog, tmp_path):

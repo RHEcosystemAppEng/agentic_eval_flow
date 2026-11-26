@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import os
 import re
+import sys
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal
@@ -13,6 +14,7 @@ from uuid import uuid4
 from pydantic import BaseModel, ConfigDict, Field
 
 from abevalflow.config.runtime import ConfigurationError, RuntimeConfig, parse_destinations, parse_tiers, resolve_config
+from abevalflow.results.diagnostics import exception_reason
 from abevalflow.results.run import write_json
 from abevalflow.workflow.service import run
 from abevalflow.workflow.workspace import run_lock
@@ -102,7 +104,7 @@ def run_batch(skills: list[str], options: dict, environ=None) -> tuple[Path, Bat
             for item in result.items:
                 item.status = "running"
                 save()
-                print(f"Evaluating {item.skill_id}", flush=True)
+                print(f"Evaluating {item.skill_id} ({item.run_id})", file=sys.stderr, flush=True)
                 try:
                     config = resolve_config(
                         {
@@ -127,7 +129,10 @@ def run_batch(skills: list[str], options: dict, environ=None) -> tuple[Path, Bat
                 except Exception as exc:
                     item.status = "error"
                     item.exit_code = 3
-                    item.reason = f"Skill workflow failed ({type(exc).__name__})"
+                    item.reason = exception_reason(exc)
+                    print(
+                        f"[{item.skill_id} {item.run_id}] workflow error — {item.reason}", file=sys.stderr, flush=True
+                    )
                 save()
             result.completed_at = datetime.now(UTC)
         finally:

@@ -5,12 +5,14 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import sys
 import tarfile
 from datetime import UTC, datetime
 from pathlib import Path
 
+from abevalflow.results.diagnostics import EvidenceError, exception_reason, one_line
 from abevalflow.results.run import RunResult, write_json
-from abevalflow.skill_facts import build_skill_values, compact_skill_scores
+from abevalflow.skill_facts import build_scorecard_facts, compact_skill_scores
 from abevalflow.workflow.batch import BatchResult, validate_skills
 
 
@@ -30,7 +32,7 @@ def outcome(state: str, note: str, successes=0, failures=0, warnings=0) -> dict:
     return dict(
         result=state,
         timestamp=datetime.now(UTC).isoformat(),
-        note=note[:500],
+        note=one_line(note, 500),
         successes=successes,
         failures=failures,
         warnings=warnings,
@@ -46,13 +48,21 @@ def project(steps, required: set[str], label: str) -> dict:
     errors = [s.name for s in selected if s.blocking and (s.status != "completed" or s.verdict == "unavailable")]
     failed = [s.name for s in selected if s.blocking and s.verdict == "fail"]
     problems = sorted(missing | set(errors + failed))
+    reasons = []
+    for name in problems:
+        step = by_name.get(name)
+        if step is None:
+            reasons.append(f"{name}: missing evidence")
+        else:
+            reason = f" ({one_line(step.reason, 130)})" if step.reason else ""
+            reasons.append(f"{name}: {step.status}/{step.verdict}{reason}")
     state = "ERROR" if missing or errors else "FAILURE" if failed else "SUCCESS"
     warnings = sum(
         s.verdict == "warn" or (not s.blocking and (s.status != "completed" or s.verdict == "fail")) for s in selected
     )
     return outcome(
         state,
-        label + (": " + ", ".join(problems) if problems else ": completed"),
+        label + (": " + "; ".join(reasons) if reasons else ": completed"),
         sum(s.status == "completed" and s.verdict in {"pass", "warn"} for s in selected),
         len(problems),
         warnings,
@@ -104,15 +114,15 @@ def summarize(directory: Path, skills: list[str], revision: str, tiers: set[int]
         or set(batch.tiers) != tiers
         or set(batch.persist) != persist
     ):
-        raise ValueError("Batch identity or completion does not match request")
+        raise EvidenceError("Batch identity or completion does not match request")
     items = []
     for item in batch.items:
         try:
             if item.status != "completed":
-                raise ValueError("Skill did not complete")
+                raise EvidenceError(item.reason or f"Skill workflow status is {item.status}")
             run_dir = (directory / item.run_dir).resolve()
             if not run_dir.is_relative_to(directory.resolve() / "runs"):
-                raise ValueError("Run directory leaves batch")
+                raise EvidenceError("Run directory leaves batch")
             run = RunResult.model_validate_json((run_dir / "run.json").read_text())
             if (
                 run.schema_version not in {"1.0", "1.1"}
@@ -122,20 +132,22 @@ def summarize(directory: Path, skills: list[str], revision: str, tiers: set[int]
                 or set(run.config["tiers"]) != tiers
                 or set(run.config["persist"]) != persist
             ):
-                raise ValueError("Run identity does not match batch")
+                raise EvidenceError("Run identity does not match batch")
             config = run.config
             pack, name = item.skill_id.split("/")
             if Path(config["skill"]) != Path(config["source"]) / pack / "skills" / name:
-                raise ValueError("Skill identity does not match batch")
+                raise EvidenceError("Skill identity does not match batch")
             values = project_run(run, item.skill_id, tiers, persist)
-        except (OSError, ValueError, KeyError, TypeError):
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            reason = exception_reason(exc)
+            note = f"{item.skill_id}: {reason}; see {item.run_dir}/run.json or batch.json"
             values = {
-                f"tier{t}": outcome("ERROR", f"{item.skill_id}: missing or invalid evidence", failures=1)
+                f"tier{t}": outcome("ERROR", note, failures=1)
                 if t in tiers
                 else outcome("SKIPPED", f"Tier {t} not requested")
                 for t in (1, 2)
             }
-            values["publication"] = outcome("ERROR", f"{item.skill_id}: missing or invalid evidence", failures=1)
+            values["publication"] = outcome("ERROR", note, failures=1)
         items.append({"skill_id": item.skill_id, "run_dir": item.run_dir, **values})
     return dict(
         schema_version="1.0",
@@ -160,7 +172,7 @@ def package_batch(directory: Path) -> None:
         for item in batch.items:
             run = (directory / item.run_dir).resolve()
             if not run.is_relative_to(directory.resolve() / "runs"):
-                raise ValueError("Run directory leaves batch")
+                raise EvidenceError("Run directory leaves batch")
             for name in ("run.json", "reports"):
                 if (run / name).exists():
                     archive.add(run / name, arcname=f"{item.run_dir}/{name}")
@@ -187,7 +199,7 @@ def component_evidence(directory: Path, manifest_file: Path, image_url: str, ima
         or "@" in image_url
         or not re.fullmatch(r"sha256:[0-9a-f]{64}", image_digest)
     ):
-        raise ValueError("Invalid component identity")
+        raise EvidenceError("Invalid component identity")
     validate_skills(skills)
     batch = BatchResult.model_validate_json((directory / "batch.json").read_text())
     summary = summarize(directory, skills, revision, set(batch.tiers), set(batch.persist))
@@ -196,12 +208,12 @@ def component_evidence(directory: Path, manifest_file: Path, image_url: str, ima
     for item in batch.items:
         run_dir = (directory / item.run_dir).resolve()
         if not run_dir.is_relative_to(directory.resolve() / "runs") or item.status != "completed":
-            raise ValueError("Incomplete component evaluation")
+            raise EvidenceError("Incomplete component evaluation")
         run = RunResult.model_validate_json((run_dir / "run.json").read_text())
         if run.config.get("built_image_ref") != image_ref or run.source_revision != revision:
-            raise ValueError("Evaluation does not match the built component")
+            raise EvidenceError("Evaluation does not match the built component")
         if len({step.name for step in run.steps}) != len(run.steps):
-            raise ValueError("Duplicate evaluation steps")
+            raise EvidenceError("Duplicate evaluation steps")
         report_file = run_dir / "reports/report.json"
         report = json.loads(report_file.read_text()) if report_file.is_file() else {}
         from abevalflow.report import AnalysisResult
@@ -217,7 +229,7 @@ def component_evidence(directory: Path, manifest_file: Path, image_url: str, ima
                 "run_id": run.run_id,
                 "evaluator_version": run.evaluator_version,
                 "completed_at": run.completed_at.isoformat() if run.completed_at else None,
-                "skill_facts": build_skill_values(card, run, analysis),
+                "skill_facts": build_scorecard_facts(card, run, analysis),
                 "metrics": {
                     "mean_reward": report.get("mean_reward", treatment.get("mean_reward")),
                     "n_trials": treatment.get("n_trials", report.get("n_trials")),
@@ -261,7 +273,9 @@ def emit_results(
     """Emit evidence before gating. Tier 2 remains informational; OCI attachment is a separate gate."""
     try:
         summary = summarize(directory, skills, revision, tiers, persist)
-    except (OSError, ValueError, KeyError, TypeError):
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        reason = exception_reason(exc)
+        print(f"Batch evidence error — {one_line(reason)} (see {directory / 'batch.json'})", file=sys.stderr)
         error = outcome("ERROR", "Missing, incomplete, or mismatched batch evidence", failures=1)
         summary = dict(
             schema_version="1.0",
@@ -275,14 +289,20 @@ def emit_results(
     if image_url or image_digest:
         try:
             if not image_url or not re.fullmatch(r"sha256:[0-9a-f]{64}", image_digest):
-                raise ValueError("Invalid OCI subject")
+                raise EvidenceError("Invalid OCI subject")
             attached = json.loads(artifact_file.read_text()) if artifact_file else {}
             if attached.get("uri") != image_url or not re.fullmatch(r"sha256:[0-9a-f]{64}", attached.get("digest", "")):
-                raise ValueError("Missing OCI attachment")
+                raise EvidenceError("Missing OCI attachment")
             artifact = attached
             summary["results"]["publication"]["successes"] += 1
-        except (OSError, ValueError, TypeError):
+        except (OSError, ValueError, TypeError) as exc:
+            reason = exception_reason(exc)
+            print(f"OCI evidence attachment error — {one_line(reason)}", file=sys.stderr)
             summary["results"]["publication"] = outcome("ERROR", "OCI evidence attachment failed", failures=1)
+    for item in summary["items"]:
+        for key in ("tier1", "tier2", "publication"):
+            if item[key]["result"] in {"ERROR", "FAILURE"}:
+                print(f"{item[key]['result']} — {item[key]['note']} (see {item['run_dir']}/run.json)", file=sys.stderr)
     write_json(directory / "summary.json", summary)
     for name, key in [
         ("TEST_OUTPUT", "tier1"),
@@ -308,7 +328,7 @@ def emit_results(
             evidence["image_ref"] != f"{image_repository(image_url)}@{image_digest}"
             or evidence["source_revision"] != revision
         ):
-            raise ValueError("Component evidence identity does not match results")
+            raise EvidenceError("Component evidence identity does not match results")
         attested_summary = {
             key: evidence[key]
             for key in (
@@ -324,12 +344,12 @@ def emit_results(
         attested_summary.update(
             skill_count=len(evidence["skills"]),
             evidence_digest="sha256:" + hashlib.sha256(evidence_file.read_bytes()).hexdigest(),
-            **compact_skill_scores(evidence["evaluations"]),
+            **compact_skill_scores(evidence["evaluations"], evidence["score_contract"]),
         )
     # Keep this bounded result compact; Chains signs its values and archive hash.
     encoded = json.dumps(attested_summary, separators=(",", ":"), allow_nan=False)
     if len(encoded.encode()) > 3000:
-        raise ValueError("Component score evidence exceeds the bounded Tekton result size")
+        raise EvidenceError("Component score evidence exceeds the bounded Tekton result size")
     results_dir.mkdir(parents=True, exist_ok=True)
     (results_dir / "PLUGIN_EVALUATION").write_text(encoded + "\n")
     write_task_result(results_dir / "skill-reports-ARTIFACT_OUTPUTS", artifact)
@@ -339,7 +359,7 @@ def emit_results(
         {"key": path.name, "value": path.read_text(), "type": 1} for path in results_dir.iterdir() if path.is_file()
     ]
     if len(json.dumps(transport, separators=(",", ":")).encode()) > 3600:
-        raise ValueError("Component scores exceed the portable Tekton task-result budget; no scores were omitted")
+        raise EvidenceError("Component scores exceed the portable Tekton task-result budget; no scores were omitted")
     return int(
         fail_on_non_success
         and any(summary["results"][key]["result"] not in {"SUCCESS", "SKIPPED"} for key in ("tier1", "publication"))

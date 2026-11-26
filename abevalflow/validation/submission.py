@@ -2,14 +2,23 @@
 
 import json
 import logging
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import yaml
 from pydantic import ValidationError
 
+from abevalflow.results.diagnostics import exception_reason
 from abevalflow.schemas import EvalEngine, SubmissionMetadata
 
 logger = logging.getLogger(__name__)
+
+
+@dataclass
+class SubmissionValidation:
+    errors: list[str]
+    case_errors: list[str] = field(default_factory=list)
+    case_count: int = 0
 
 
 def _check_metadata_yaml(submission_dir: Path) -> tuple[list[str], SubmissionMetadata | None]:
@@ -19,7 +28,7 @@ def _check_metadata_yaml(submission_dir: Path) -> tuple[list[str], SubmissionMet
     try:
         raw = yaml.safe_load(metadata_path.read_text())
     except yaml.YAMLError as exc:
-        return [f"metadata.yaml is not valid YAML: {exc}"], None
+        return [f"metadata.yaml is not valid YAML: {exception_reason(exc)}"], None
     if not isinstance(raw, dict):
         return ["metadata.yaml must contain a YAML mapping"], None
     try:
@@ -46,7 +55,7 @@ def _check_aeh_eval_yaml_file(eval_path: Path) -> list[str]:
     try:
         data = yaml.safe_load(eval_path.read_text())
     except yaml.YAMLError as exc:
-        return [f"{eval_path.name} is not valid YAML: {exc}"]
+        return [f"{eval_path.name} is not valid YAML: {exception_reason(exc)}"]
 
     if not isinstance(data, dict):
         return [f"{eval_path.name} must be a YAML mapping"]
@@ -268,7 +277,7 @@ def _check_aeh_tool_interception(submission_dir: Path, eval_path: Path) -> list[
         try:
             handlers_data = yaml.safe_load(handlers.read_text())
         except yaml.YAMLError as exc:
-            errors.append(f"tool_handlers.yaml is not valid YAML: {exc}")
+            errors.append(f"tool_handlers.yaml is not valid YAML: {exception_reason(exc)}")
         else:
             if handlers_data is not None and not isinstance(handlers_data, (dict, list)):
                 errors.append("tool_handlers.yaml must be a YAML mapping or list")
@@ -276,7 +285,7 @@ def _check_aeh_tool_interception(submission_dir: Path, eval_path: Path) -> list[
     return errors
 
 
-def _check_aeh_cases(submission_dir: Path) -> list[str]:
+def _check_aeh_cases(submission_dir: Path) -> tuple[list[str], int]:
     """Validate cases/ directory exists with at least one case.
 
     Each case directory must contain:
@@ -285,11 +294,11 @@ def _check_aeh_cases(submission_dir: Path) -> list[str]:
     """
     cases_dir = submission_dir / "cases"
     if not cases_dir.is_dir():
-        return ["cases/ directory is required for AEH evaluation"]
+        return ["cases/ directory is required for AEH evaluation"], 0
 
     case_dirs = [d for d in cases_dir.iterdir() if d.is_dir()]
     if not case_dirs:
-        return ["cases/ must contain at least one case directory (e.g., cases/case-001/)"]
+        return ["cases/ must contain at least one case directory (e.g., cases/case-001/)"], 0
 
     errors: list[str] = []
     for case_dir in sorted(case_dirs):
@@ -302,13 +311,13 @@ def _check_aeh_cases(submission_dir: Path) -> list[str]:
         try:
             data = yaml.safe_load(input_path.read_text())
         except yaml.YAMLError as exc:
-            errors.append(f"{rel}/input.yaml: invalid YAML: {exc}")
+            errors.append(f"{rel}/input.yaml: invalid YAML: {exception_reason(exc)}")
             continue
 
         if not isinstance(data, dict):
             errors.append(f"{rel}/input.yaml: must be a YAML mapping")
 
-    return errors
+    return errors, len(case_dirs)
 
 
 def _case_has_annotations(submission_dir: Path) -> bool:
@@ -453,8 +462,6 @@ def _check_aeh_structure(
         errors.extend(_check_aeh_tool_interception(submission_dir, submission_dir / "eval.yaml"))
         errors.extend(_check_mock_mcp_servers(submission_dir, submission_dir / "eval.yaml"))
 
-    errors.extend(_check_aeh_cases(submission_dir))
-    errors.extend(_check_aeh_skill_matches_metadata(submission_dir, aeh_mode, control_config, treatment_config))
     return errors
 
 
@@ -511,20 +518,25 @@ def validate_submission(
     aeh_control_config: str = "eval-control.yaml",
     aeh_treatment_config: str = "eval-treatment.yaml",
 ) -> list[str]:
-    """Run validation checks based on the eval engine and return error strings.
+    """Run submission validation and return the existing list of error messages."""
+    return validate_submission_report(
+        submission_dir, eval_engine, aeh_mode, aeh_control_config, aeh_treatment_config
+    ).errors
 
-    Args:
-        submission_dir: Path to the submission directory
-        eval_engine: Which evaluation engine to validate for
-        aeh_mode: AEH mode - "single" or "pairwise"
-        aeh_control_config: Control config filename for AEH pairwise mode
-        aeh_treatment_config: Treatment config filename for AEH pairwise mode
-    """
+
+def validate_submission_report(
+    submission_dir: Path,
+    eval_engine: EvalEngine = EvalEngine.AEH,
+    aeh_mode: str = "single",
+    aeh_control_config: str = "eval-control.yaml",
+    aeh_treatment_config: str = "eval-treatment.yaml",
+) -> SubmissionValidation:
+    """Retain the case input check separately so Compass can consume its result."""
     logger.info("Validating submission: %s (eval_engine=%s)", submission_dir, eval_engine)
     errors: list[str] = []
 
     if eval_engine != EvalEngine.AEH:
-        return [f"Unsupported evaluation engine: {eval_engine}; expected aeh"]
+        return SubmissionValidation([f"Unsupported evaluation engine: {eval_engine}; expected aeh"])
     metadata_errors, _ = _check_metadata_yaml(submission_dir)
     errors.extend(metadata_errors)
     errors.extend(
@@ -536,8 +548,11 @@ def validate_submission(
         )
     )
 
+    case_errors, case_count = _check_aeh_cases(submission_dir)
+    errors.extend(case_errors)
+    errors.extend(_check_aeh_skill_matches_metadata(submission_dir, aeh_mode, aeh_control_config, aeh_treatment_config))
     if errors:
         logger.warning("Validation failed with %d error(s)", len(errors))
     else:
         logger.info("Validation passed")
-    return errors
+    return SubmissionValidation(errors, case_errors, case_count)

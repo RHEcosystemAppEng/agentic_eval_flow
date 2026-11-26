@@ -123,7 +123,7 @@ def test_phases_use_same_services_and_reject_duplicate_execution(catalog, tmp_pa
     assert main(["phase", "prepare", "--run-dir", str(config.output)]) == 0
     assert main(["phase", "structure", "--run-dir", str(config.output)]) == 0
     assert main(["phase", "structure", "--run-dir", str(config.output)]) == 2
-    assert "Unable to execute" in capsys.readouterr().err
+    assert "Phase structure already has evidence" in capsys.readouterr().err
 
 
 def test_pg_persistence_retry_is_idempotent_and_has_gate_records(catalog, tmp_path):

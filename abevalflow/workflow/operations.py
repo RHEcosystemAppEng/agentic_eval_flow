@@ -43,16 +43,19 @@ class Operations:
             name="structure",
             tier=1,
             verdict="pass" if check.passed else "fail",
-            reason=check.message,
+            reason="; ".join(check.details["errors"]) or check.message,
             artifacts=[str(path)],
             details=check.model_dump(mode="json"),
         )
 
     def security(self, result: RunResult) -> StepResult:
+        import sys
+
+        from abevalflow.validation.advanced_security import SCANNERS, scan_skill
         from abevalflow.validation.scanners import execute_scanner, scanner_command
 
         output = self.reports / "security-scan.json"
-        return execute_scanner(
+        step = execute_scanner(
             "security",
             scanner_command(
                 self.config,
@@ -78,6 +81,14 @@ class Operations:
             self.reports / "security.log",
             self.config.command_timeout,
         )
+        advanced_scans = {}
+        for scanner in SCANNERS:
+            scan = scan_skill(scanner, self.skill, self.reports, self.config.command_timeout)
+            advanced_scans[scanner] = scan.model_dump(mode="json", exclude={"verdict", "blocking"})
+            step.artifacts.extend(scan.artifacts)
+            print(f"[{self.skill.name}] {scanner} {scan.status} — {scan.reason}", file=sys.stderr)
+        step.details["advanced_scans"] = advanced_scans
+        return step
 
     def quality(self, result: RunResult) -> StepResult:
         from abevalflow.validation.scanners import execute_scanner, scanner_command
@@ -112,23 +123,26 @@ class Operations:
         )
 
     def validate_submission(self, result: RunResult) -> StepResult:
-        from abevalflow.validation.submission import validate_submission
+        from abevalflow.validation.submission import validate_submission_report
 
         metadata = self.config.metadata
-        errors = validate_submission(
+        validation = validate_submission_report(
             self.submission,
             aeh_mode=metadata.aeh_mode.value,
             aeh_control_config=metadata.aeh_control_config,
             aeh_treatment_config=metadata.aeh_treatment_config,
         )
+        errors = validation.errors
+        case_inputs = {"valid": not validation.case_errors, "case_count": validation.case_count}
         path = self.reports / "validation.json"
-        write_json(path, {"valid": not errors, "errors": errors})
+        write_json(path, {"valid": not errors, "errors": errors, "case_inputs": case_inputs})
         return StepResult(
             name="submission",
             tier=2,
             verdict="fail" if errors else "pass",
             reason="; ".join(errors),
             artifacts=[str(path)],
+            details={"case_inputs": case_inputs},
         )
 
     def submission_review(self, result: RunResult) -> StepResult:
@@ -154,6 +168,7 @@ class Operations:
             tier=2,
             blocking=blocking,
             verdict=verdict,
+            reason=f"Review recommended {assessment['recommendation']}",
             artifacts=[str(path)],
             details=assessment,
         )
@@ -171,6 +186,7 @@ class Operations:
             tier=1,
             blocking=False,
             verdict=assessment["recommendation"],
+            reason=f"Review recommended {assessment['recommendation']}",
             artifacts=[str(path)],
             details=assessment,
         )
@@ -180,7 +196,7 @@ class Operations:
         from abevalflow.execution.artifacts import eval_dir_name
         from abevalflow.execution.cluster import runner_environment
         from abevalflow.execution.harbor import HarborRunner
-        from abevalflow.results.aeh import aggregate_aeh_results
+        from abevalflow.results.aeh import aggregate_aeh_results, evaluation_reason
 
         config = self.config
         metadata = config.metadata
@@ -230,15 +246,28 @@ class Operations:
                 treatment_config_path=evaluation,
                 control_config_path=control,
             )
-            codes = [execution["control_exit"], execution["treatment_exit"], execution["pairwise_exit"]]
+            exits = {arm: execution[f"{arm}_exit"] for arm in ("control", "treatment", "pairwise")}
+            summaries = [Path(execution[f"{arm}_dir"]) / "summary.yaml" for arm in ("treatment", "control")]
         else:
             output = self.reports / eval_dir_name(evaluation, config.name) / config.run_id
             code = runner.run_single(evaluation, output, config.run_id, tasks_dir=tasks, jobs_dir=jobs)
+            if not (output / "summary.yaml").is_file():
+                return StepResult(
+                    name="evaluate",
+                    tier=2,
+                    status="error",
+                    verdict="unavailable",
+                    reason=f"AEH treatment exited {code} without summary.yaml",
+                    artifacts=[str(output.parent / f"{output.name}-attempts.json")],
+                    details={"exit_codes": [code]},
+                )
             report = aggregate_aeh_results(
                 output, submission_name=config.name, threshold=threshold, config_path=evaluation
             )
-            codes = [code]
+            exits = {"treatment": code}
+            summaries = [output / "summary.yaml"]
         path = self.reports / "report.json"
+        artifacts = [str(path), *(str(summary) for summary in summaries)]
         report.setdefault("provenance", {}).update(
             commit_sha=config.revision,
             pipeline_run_id=config.run_id,
@@ -246,14 +275,21 @@ class Operations:
             built_image_ref=config.built_image_ref,
         )
         write_json(path, report)
+        codes = list(exits.values())
         if any(code not in (0, 1) for code in codes):
             return StepResult(
                 name="evaluate",
                 tier=2,
                 status="error",
                 verdict="unavailable",
-                reason=f"AEH execution failed with exit codes {codes}",
-                artifacts=[str(path)],
+                reason=(
+                    "AEH exit codes "
+                    + ", ".join(f"{arm}={code}" for arm, code in exits.items())
+                    + "; "
+                    + evaluation_reason(report, threshold)
+                ),
+                artifacts=artifacts,
+                details={"exit_codes": codes},
             )
         recommendation = report.get("summary", {}).get("recommendation", "fail")
         blocking = not metadata.gate_policy or metadata.gate_policy.get_gate_policy("evaluation").mode.value == "block"
@@ -262,7 +298,8 @@ class Operations:
             tier=2,
             blocking=blocking,
             verdict=recommendation,
-            artifacts=[str(path)],
+            reason=evaluation_reason(report, threshold),
+            artifacts=artifacts,
             details={"exit_codes": codes, "mode": metadata.aeh_mode.value, "model": model, "judge_model": judge},
         )
 

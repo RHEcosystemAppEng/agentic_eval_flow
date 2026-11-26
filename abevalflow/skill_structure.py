@@ -38,6 +38,7 @@ MARKETING_BUZZWORDS = re.compile(
 class ValidationResult:
     errors: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
+    observations: dict = field(default_factory=dict)
 
 
 # ── Helpers ──────────────────────────────────────────────────────────────────
@@ -111,6 +112,30 @@ def validate_skill(skill_path: Path) -> ValidationResult:
     if fm is None:
         result.errors.append("Invalid YAML in frontmatter (expected a mapping)")
         return result
+
+    tools = fm.get("allowed-tools")
+    # An explicitly empty list of permissions is valid in the existing skill catalog.
+    allowed_tools = "allowed-tools" in fm and (
+        tools is None or (isinstance(tools, str) and not any(char in tools for char in ",[]"))
+    )
+    result.observations = {
+        "allowed-tools-declared": {"value": allowed_tools},
+        "skill-license-declared": {"value": str(fm.get("license")).strip() == "Apache-2.0"},
+    }
+    if all(isinstance(fm.get(key), str) and fm[key].strip() for key in ("name", "description")):
+        from harness_eval.utils.tokens import count_tokens, is_fallback
+
+        body = "\n".join(content.splitlines()[len(fm_text.splitlines()) + 2 :])
+        metadata_tokens = count_tokens(f"{fm['name']}\n{fm['description']}")
+        body_tokens = count_tokens(body)
+        result.observations["context-cost-within-budget"] = {
+            "value": metadata_tokens <= 100 and body_tokens <= 5000,
+            "metadata_tokens": metadata_tokens,
+            "metadata_budget": 100,
+            "body_tokens": body_tokens,
+            "body_budget": 5000,
+            "tokenizer": "chars/4 estimate" if is_fallback() else "cl100k_base",
+        }
 
     # 2. name field
     name = fm.get("name")
@@ -246,6 +271,7 @@ def validate_skill_structure(skill_dir: Path) -> CheckResult:
             "skill_path": str(skill_path),
             "errors": result.errors,
             "warnings": result.warnings,
+            "observations": result.observations,
         },
     )
 

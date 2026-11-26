@@ -10,7 +10,7 @@ from abevalflow.results.konflux import component_evidence, emit_results
 from abevalflow.results.run import write_json
 from abevalflow.schemas import PushFactsConfig
 from abevalflow.scorecard import Scorecard
-from abevalflow.skill_facts import SCORE_COLUMNS, SCORE_CONTRACT, build_skill_facts, build_skill_values
+from abevalflow.skill_facts import SCORE_CHECKS, SCORE_COLUMNS, SCORE_CONTRACT, build_skill_facts, build_skill_values
 
 
 def test_compass_and_attestation_share_values_without_database_or_compass_dependency(pipeline_evidence, tmp_path):
@@ -24,6 +24,10 @@ def test_compass_and_attestation_share_values_without_database_or_compass_depend
     )
     card.gates[0].score = 0.9
     card.gates[1].score = 0.86
+    next(step for step in run.steps if step.name == "security").details["advanced_scans"] = {
+        "skillsaw": {"status": "completed", "details": {"finding_count": 2}},
+        "skillspector": {"status": "completed", "details": {"risk_score": 43}},
+    }
     report = AnalysisResult.model_validate_json((config.output / "reports/report.json").read_text())
     facts = build_skill_facts(card, run, report)
     card.policy.push_facts = None
@@ -65,12 +69,14 @@ def test_compass_and_attestation_share_values_without_database_or_compass_depend
     assert evidence["score_contract"] == SCORE_CONTRACT
     assert evidence["score_columns"] == list(SCORE_COLUMNS)
     observations = evidence["evaluations"][0]["skill_facts"]
+    assert set(SCORE_CHECKS) < observations.keys()
+    assert set(observations) == {fact["factRef"].rsplit("/", 1)[1] for fact in facts}
     for fact in facts:
         check = fact["factRef"].rsplit("/", 1)[1]
         for field in ("value", "available", "source", "value_type", "run_id", "source_revision", "evaluated_at"):
             assert observations[check][field] == fact["data"][field]
     # Treatment mean reward (90) is retained instead of the pairwise gate score (50).
-    assert evidence["skill_scores"][skill_id] == [True, 90, 86, 90]
+    assert evidence["skill_scores"][skill_id] == [True, 90, 86, 90, 2, 43]
     results = tmp_path / "results"
     attachment = tmp_path / "attachment.json"
     write_json(attachment, {"uri": image, "digest": "sha256:" + "d" * 64})

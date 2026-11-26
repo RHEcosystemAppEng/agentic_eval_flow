@@ -222,7 +222,8 @@ objects still requires the bucket's existing authentication mechanism.
 ## Compass facts
 
 With `persist=compass` and `gate_policy.push_facts` configured, the workflow
-publishes six explicit skill facts in addition to the existing enabled gate
+publishes the six track facts and [additional scorecard observations](compass-skill-facts-validation.md)
+in addition to the existing enabled gate
 facts and certification level/summary facts. Each reference is
 `<fact_ref_prefix><check-id>`. For the RH SRE deployment the prefix is
 `ai5-marketplace:default/`; the entity reference comes from submission metadata.

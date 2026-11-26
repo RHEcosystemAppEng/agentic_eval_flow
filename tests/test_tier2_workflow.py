@@ -73,6 +73,8 @@ def test_tier2_orchestration_aggregates_real_report_contract(catalog, mode):
         result = run(config)
     assert result.exit_code == 0, result.model_dump_json()
     assert result.evidence_complete
+    submission = next(s for s in result.steps if s.name == "submission")
+    assert submission.details["case_inputs"] == {"valid": True, "case_count": 1}
     assert next(s for s in result.steps if s.name == "evaluate").status == "completed"
     assert (config.output / "reports/report.md").is_file()
     assert constructor.call_args.kwargs["model"] == "agent-model"
@@ -122,7 +124,7 @@ def test_advisory_review_error_does_not_prevent_agent_execution(catalog):
     assert not result.evidence_complete
 
 
-def test_aehruntime_failure_is_not_a_quality_failure(catalog):
+def test_aehruntime_failure_is_not_a_quality_failure(catalog, capsys):
     prepare_submission(catalog)
     config = resolve_config({**catalog, "tiers": "2"}, {})
     runner = MagicMock()
@@ -137,4 +139,6 @@ def test_aehruntime_failure_is_not_a_quality_failure(catalog):
     step = next(s for s in result.steps if s.name == "evaluate")
     assert step.status == "error"
     assert step.verdict == "unavailable"
+    assert "treatment=5" in step.reason
+    assert "Tier 2 evaluate error/unavailable" in capsys.readouterr().err
     assert result.exit_code == 3

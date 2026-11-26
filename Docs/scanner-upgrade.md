@@ -19,11 +19,13 @@ The adapter keeps the existing `skillmd-quality-scan.json` and
 `skillmd-security-scan.json` files, finding fields, severity mapping and local
 or container execution. High/critical findings still fail; completed warning
 findings remain warnings. Scanner crashes, incomplete outputs and timeouts
-remain errors. Existing scoring, Compass/PostgreSQL facts, signed score
+remain errors. Existing scoring, PostgreSQL facts, signed score
 projection, report generation and tier selection are unchanged.
 
 The raw reports additionally record scanner version, the versioned adapter
 profile, executed rule IDs, suppression count and content-check coverage.
+Scanner-derived Compass facts use the findings after suppressions and include
+the scanner-wide count as `scanner_suppression_count`.
 Security checks continue to inspect supporting Markdown as well as SKILL.md.
 
 The default `quality-command=harness-eval` setting selects this adapter.

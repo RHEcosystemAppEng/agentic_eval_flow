@@ -7,8 +7,10 @@ import shutil
 import subprocess
 import sys
 import sysconfig
+from collections import Counter
 from pathlib import Path
 
+from abevalflow.results.diagnostics import exception_reason
 from abevalflow.results.run import StepResult
 
 
@@ -35,9 +37,21 @@ def execute_scanner(
     for path in outputs:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.unlink(missing_ok=True)
+    exit_code = None
     try:
         with log.open("w") as stream:
             process = subprocess.run(command, stdout=stream, stderr=subprocess.STDOUT, timeout=timeout, check=False)
+        exit_code = process.returncode
+        if exit_code not in (0, 1):
+            return StepResult(
+                name=name,
+                tier=1,
+                status="error",
+                verdict="unavailable",
+                reason=f"Scanner exited {exit_code} before producing usable evidence",
+                artifacts=[str(log)],
+                details={"exit_code": exit_code},
+            )
         payloads = [json.loads(path.read_text()) for path in outputs]
         if any(not isinstance(payload, dict) or not isinstance(payload.get("findings"), list) for payload in payloads):
             raise ValueError("Scanner output must contain a findings array")
@@ -50,19 +64,36 @@ def execute_scanner(
         ):
             raise ValueError("Scanner findings contain an unsupported severity")
         high = any(str(f.get("severity", "")).lower() in {"high", "critical"} for f in findings)
-        if process.returncode and not (process.returncode == 1 and findings):
-            raise ValueError(f"Scanner exited {process.returncode}; see {log}")
+        if exit_code == 1 and not findings:
+            raise ValueError("Scanner exited 1 without findings")
+        counts = Counter(str(f.get("severity", "info")).lower() for f in findings)
+        rules = sorted({str(f.get("rule_id") or f.get("id") or "unknown") for f in findings})
+        reason = f"{len(findings)} finding(s)"
+        if findings:
+            reason += f" ({', '.join(f'{n} {severity}' for severity, n in sorted(counts.items()))})"
+            reason += f"; rules {', '.join(rules[:5])}"
         return StepResult(
             name=name,
             tier=1,
             verdict="fail" if high else ("warn" if findings else "pass"),
+            reason=reason,
             artifacts=[str(p) for p in outputs] + [str(log)],
-            details={"findings": findings, "exit_code": process.returncode},
+            details={
+                "findings": findings,
+                "exit_code": exit_code,
+                "scanner_metadata": {
+                    path.name: payload["metadata"]
+                    for path, payload in zip(outputs, payloads, strict=True)
+                    if name == "quality" and isinstance(payload.get("metadata"), dict)
+                },
+                "analyzers_used": payloads[0].get("analyzers_used", []) if name == "security" and payloads else [],
+            },
         )
     except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
-        return StepResult(
-            name=name, tier=1, status="error", verdict="unavailable", reason=str(exc), artifacts=[str(log)]
-        )
+        reason = str(exc) if type(exc) is ValueError else exception_reason(exc)
+        if exit_code is not None:
+            reason = f"Scanner exited {exit_code}; {reason}"
+        return StepResult(name=name, tier=1, status="error", verdict="unavailable", reason=reason, artifacts=[str(log)])
 
 
 def scanner_command(config, name: str, command: list[str]) -> list[str]:

@@ -133,7 +133,7 @@ class BaseRunner(ABC):
         )
 
         if not (control_dir / "summary.yaml").exists():
-            raise RunnerError(f"Control run failed - no summary.yaml in {control_dir}")
+            raise RunnerError(f"AEH control exited {control_exit} without summary.yaml in {control_dir}")
 
         print(f"=== Running treatment: {treatment_config} -> {treatment_dir}")
         treatment_exit = self._execute(
@@ -146,7 +146,7 @@ class BaseRunner(ABC):
         )
 
         if not (treatment_dir / "summary.yaml").exists():
-            raise RunnerError(f"Treatment run failed - no summary.yaml in {treatment_dir}")
+            raise RunnerError(f"AEH treatment exited {treatment_exit} without summary.yaml in {treatment_dir}")
 
         print("=== Running pairwise comparison")
         pairwise_exit = self._run_pairwise_comparison(
