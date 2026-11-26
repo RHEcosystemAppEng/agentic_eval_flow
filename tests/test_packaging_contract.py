@@ -24,11 +24,16 @@ def test_application_services_do_not_import_scripts_or_cli():
                 assert not (node.module or "").startswith(("scripts", "abevalflow.cli")), path
 
 
-def test_external_aeh_installations_use_the_same_pin_without_bundled_code():
-    from abevalflow.execution.runtime import AEH_REVISION
+def test_external_aeh_installations_use_the_same_pin_and_patch():
+    from abevalflow.execution.runtime import AEH_PATCH, AEH_REVISION
 
     project = tomllib.loads((ROOT / "pyproject.toml").read_text())
     assert not any("agent-eval-harness" in d for d in project["project"]["optional-dependencies"]["runner"])
+    patch = AEH_PATCH.relative_to(ROOT).as_posix()
     for image in ("aeh-trial", "agent-eval-harness"):
-        assert AEH_REVISION in (ROOT / "containers" / image / "Containerfile").read_text()
+        containerfile = (ROOT / "containers" / image / "Containerfile").read_text()
+        assert AEH_REVISION in containerfile
+        assert f"COPY {patch} /tmp/aeh-judge.patch" in containerfile
+        assert "apply /tmp/aeh-judge.patch" in containerfile
+    assert AEH_PATCH.is_file()
     assert not (ROOT / "abevalflow/_vendor").exists()

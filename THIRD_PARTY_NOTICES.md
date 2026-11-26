@@ -1,8 +1,9 @@
 # Third-party runtime dependencies
 
 Agentic Eval Flow invokes Agent Eval Harness and Harbor as external dependencies.
-AEH is installed from its complete, unmodified upstream source distribution.
-No AEH implementation is bundled in the application package.
+AEH is installed from its complete pinned upstream source distribution with a
+[judge backport](abevalflow/execution/aeh-v1.57.1-judge.patch). The application
+package carries that patch for the runtime installer.
 
 The application owns an opt-in Python TLS compatibility hook, used only for
 isolated AEH processes and trial images when insecure TLS is explicitly selected.

@@ -1,0 +1,392 @@
+diff --git a/agent_eval/config.py b/agent_eval/config.py
+index cdffb8b..523966d 100644
+--- a/agent_eval/config.py
++++ b/agent_eval/config.py
+@@ -1813,6 +1813,8 @@ class JudgeConfig:
+     # Verdict transport override for this judge (spec 015): "" inherits
+     # `models.judge_verdict`; `auto` | `json_schema` | `tool` otherwise.
+     verdict: str = ""
++    # Completion budget for SDK-backed prompt judges. None keeps the SDK path default.
++    max_tokens: Optional[int] = None
+
+
+ @dataclass
+@@ -2491,6 +2493,14 @@ class EvalConfig:
+                         f"{ex_mix!r}")
+                 examples_val = JudgeExamplesConfig(
+                     source=ex_source, count=ex_count, mix=list(ex_mix))
++            max_tokens = j.get("max_tokens")
++            if max_tokens is not None:
++                jname = j.get("name", "")
++                if type(max_tokens) is not int or max_tokens < 1:
++                    raise ValueError(f"Judge '{jname}': 'max_tokens' must be an integer >= 1")
++                if (jname == "pairwise" or builtin_val or j.get("check") or agent_val
++                        or not any(j.get(key) for key in ("prompt", "prompt_file", "llm_rubric"))):
++                    raise ValueError(f"Judge '{jname}': 'max_tokens' requires an SDK-backed prompt judge")
+             config.judges.append(
+                 JudgeConfig(
+                     name=j.get("name", ""),
+@@ -2513,6 +2523,7 @@ class EvalConfig:
+                     examples=examples_val,
+                     agent=agent_val,
+                     provider_options=j.get("provider_options") or {},
++                    max_tokens=max_tokens,
+                     verdict=_check_verdict_policy(
+                         j.get("verdict"), f"Judge '{j.get('name', '')}': 'verdict'",
+                         default=""),
+diff --git a/skills/eval-run/scripts/score.py b/skills/eval-run/scripts/score.py
+index 9eac520..b9617bb 100644
+--- a/skills/eval-run/scripts/score.py
++++ b/skills/eval-run/scripts/score.py
+@@ -401,18 +401,9 @@ def load_case_record(case_dir, config, run_id=None, runs_dir=None):
+         except (yaml.YAMLError, OSError):
+             pass
+
+-    # --- Conversation text (convenience key for check judges) ---
+-    if record["events"]:
+-        from agent_eval.events import extract_conversation_text
+-        record["conversation"] = extract_conversation_text(record["events"])
+-    else:
+-        record["conversation"] = ""
+-
+-    # Fallback: build conversation from stdout.log only when no events exist
+-    # (Harbor pods write agent output to stdout.log, not events.json).
+-    # Gate on events being empty, not the conversation string, to avoid
+-    # dumping raw stream-json into the prompt when events parsed but
+-    # extract_conversation_text returned "".
++    # Harbor can supply the event stream in stdout.log. Normalize it when
++    # enabled, while preserving plain stdout for runners that emit text.
++    record["conversation"] = ""
+     if not record["events"]:
+         stdout_path = case_dir / "stdout.log"
+         if not stdout_path.exists() and run_id and runs_dir:
+@@ -421,10 +412,16 @@ def load_case_record(case_dir, config, run_id=None, runs_dir=None):
+                 stdout_path = candidate
+         if stdout_path.exists():
+             try:
+-                record["conversation"] = stdout_path.read_text(
+-                    encoding="utf-8", errors="replace")
++                stdout = stdout_path.read_text(encoding="utf-8", errors="replace")
++                record["conversation"] = stdout
++                if config.traces.events:
++                    from agent_eval.events import parse_stream_events
++                    record["events"] = parse_stream_events(stdout)
+             except OSError:
+                 pass
++    if record["events"]:
++        from agent_eval.events import extract_conversation_text
++        record["conversation"] = extract_conversation_text(record["events"])
+
+     # --- Logs (if traces config enables them) ---
+     if run_id:
+@@ -1233,8 +1230,8 @@ def _enforce_bounds(value, bounds, judge_name):
+     return value
+
+
+-def _log_judge_error(case_id, exc):
+-    """Shout about a scale breach; stay quiet about ordinary judge errors.
++def _judge_error_record(case_id, exc):
++    """Record a failed verdict and log scale breaches.
+
+     A `ScoreRangeError` is a prompt/config bug that recurs every run and is
+     worth seeing in the job log. Every judge error is already persisted on the
+@@ -1243,6 +1240,10 @@ def _log_judge_error(case_id, exc):
+     """
+     if isinstance(exc, ScoreRangeError):
+         print(f"  WARNING: {case_id}: {exc}", file=sys.stderr, flush=True)
++    record = {"value": None, "error": str(exc)}
++    if isinstance(exc, JudgeProviderError):
++        record["error_type"] = exc.error_type
++    return record
+
+
+ # `rationale` before `passed` for the same reason as `_score_judge_tool`: the
+@@ -1524,6 +1525,11 @@ def _call_structured_judge(prompt, model, feedback_type, images=None,
+             if result is not None:
+                 break
+     if result is None:
++        if getattr(response, "stop_reason", None) == "max_tokens":
++            raise JudgeProviderError(
++                f"{model} reached max_tokens before returning a {tool['name']} verdict",
++                error_type="truncated", retryable=False, tool_choice_mode=mode,
++                verdict_transport="tool")
+         if mode != "function":
+             raise JudgeProviderError(
+                 f"judge returned no valid {tool['name']} tool call under tool_choice="
+@@ -2540,18 +2546,29 @@ def _call_structured_judge_openai(prompt, model, feedback_type, images=None,
+                 f"{judge_tool['name']} verdict schema", error_type="bad_verdict",
+                 retryable=False, verdict_transport="json_schema")
+         return JudgeOutcome(result[0], result[1], usage=usage)
+-    for data in _judge_tool_calls(message, judge_tool["name"], mode=mode):
++    truncated = getattr(response.choices[0], "finish_reason", None) == "length"
++    try:
++        tool_calls = _judge_tool_calls(message, judge_tool["name"], mode=mode)
++    except JudgeProviderError as exc:
++        if not truncated or exc.error_type not in ("no_tool_call", "bad_tool_call"):
++            raise
++        tool_calls = []
++    for data in tool_calls:
+         result = _verdict_from_data(data, is_bool, bounds)
+         if result is not None:
+             return JudgeOutcome(result[0], result[1], usage=usage)
+-        if mode != "function":
++        if mode != "function" and not truncated:
+             raise JudgeProviderError(
+                 f"judge tool call '{judge_tool['name']}' under tool_choice="
+                 f"{mode!r} does not match the verdict schema",
+                 error_type="bad_tool_call", tool_choice_mode=mode,
+                 verdict_transport="tool")
+-    # Fallback: model emitted text instead of a tool call (forced mode only —
+-    # a degraded mode raised above rather than parse prose).
++    if truncated:
++        raise JudgeProviderError(
++            f"{model} reached the completion limit before returning a {judge_tool['name']} verdict",
++            error_type="truncated", retryable=False, tool_choice_mode=mode,
++            verdict_transport="tool")
++    # Only the forced mode can fall back to a text verdict.
+     verdict = parser((message.content or "").strip())
+     return JudgeOutcome(verdict[0], verdict[1], usage=usage)
+
+@@ -2892,7 +2909,7 @@ def _normalize_result(result):
+ def _aggregate_samples(runs, judge_type):
+     """Reduce N stochastic-judge samples to one value + rationale, recording spread.
+
+-    `runs` is a list of {value, rationale?, error?}. Numeric (score) judges
++    `runs` is a list of {value, rationale?, error?, error_type?}. Numeric (score) judges
+     reduce by median (noise reduction, returns an actually-observed score via
+     median_low); bool judges by majority vote. The kept rationale is one from a
+     sample matching the reduced value, so it stays consistent with the score.
+@@ -2903,8 +2920,8 @@ def _aggregate_samples(runs, judge_type):
+     error_count = sum(1 for r in runs if r.get("error"))
+     all_ok = error_count == 0
+     if not vals:
+-        err = next((r.get("error") for r in runs if r.get("error")), "all samples failed")
+-        return {"value": None, "error": err, "judge_type": judge_type,
++        first_error = next((r for r in runs if r.get("error")), {"error": "all samples failed"})
++        return {**first_error, "value": None, "judge_type": judge_type,
+                 "stability": {"samples": len(runs), "error_count": error_count,
+                                "values": []}}
+     # bool must be checked before int (bool is a subclass of int)
+@@ -2937,7 +2954,8 @@ def _aggregate_samples(runs, judge_type):
+     if not stability.get("stable"):
+         result["sample_rationales"] = [
+             {"value": r.get("value"), "rationale": r.get("rationale", ""),
+-             "error": r.get("error")}
++             "error": r.get("error"),
++             **({"error_type": r["error_type"]} if "error_type" in r else {})}
+             for r in runs]
+     return result
+
+@@ -3323,8 +3341,7 @@ def score_cases(judges, case_dirs, config, run_id=None, samples_override=None):
+                             v = _enforce_bounds(v, bounds, name)
+                             runs.append({"value": v, "rationale": rat})
+                         except Exception as e:
+-                            _log_judge_error(case_id, e)
+-                            runs.append({"value": None, "error": str(e)})
++                            runs.append(_judge_error_record(case_id, e))
+                     case_results[name] = _aggregate_samples(runs, judge_type)
+                 else:
+                     v, rat = _run_scorer()
+@@ -3332,8 +3349,7 @@ def score_cases(judges, case_dirs, config, run_id=None, samples_override=None):
+                     case_results[name] = {"value": v, "rationale": rat,
+                                           "judge_type": judge_type}
+             except Exception as e:
+-                _log_judge_error(case_id, e)
+-                case_results[name] = {"value": None, "error": str(e),
++                case_results[name] = {**_judge_error_record(case_id, e),
+                                       "judge_type": judge_type}
+             if modes and isinstance(case_results.get(name), dict):
+                 case_results[name]["tool_choice_mode"] = modes[-1]
+@@ -4132,12 +4148,16 @@ def _load_llm_judge(jc, config, project_root=None):
+     # enforced only when a `score_range` is declared (see `judge_bounds`), so the
+     # stated scale always matches the enforced one.
+     backend, model_arg = resolve_judge_backend(judge_model)
++    budget = {} if jc.max_tokens is None else {"max_tokens": jc.max_tokens}
++    if backend == "runner" and budget:
++        raise ValueError(f"Judge '{jc.name}': 'max_tokens' requires an SDK-backed prompt judge")
+     # An `openrouter:/` judge binds to its dedicated client (spec 014): routing
+     # `extra_body`, token parameter and retry policy come from
+     # `models.providers.openrouter` + the judge's `provider_options`.
+     openai_kwargs = _openai_judge_kwargs(
+         resolve_judge_client(judge_model, config.models.providers),
+         model_arg, jc.provider_options)
++    openai_kwargs = {**budget, **openai_kwargs}
+     verdict = _verdict_policy(jc, config)
+
+     def scorer(outputs=None, **kwargs):
+@@ -4146,7 +4166,8 @@ def _load_llm_judge(jc, config, project_root=None):
+         images = _extract_images(out)
+         if backend == "anthropic":
+             return _call_structured_judge(rendered, model_arg, feedback_type,
+-                                          images=images, bounds=bounds, verdict=verdict)
++                                          images=images, bounds=bounds, verdict=verdict,
++                                          **budget)
+         if backend == "openai":
+             return _call_structured_judge_openai(
+                 rendered, model_arg, feedback_type, images=images, bounds=bounds,
+diff --git a/tests/test_config_score_scale.py b/tests/test_config_score_scale.py
+index 623a141..734978e 100644
+--- a/tests/test_config_score_scale.py
++++ b/tests/test_config_score_scale.py
+@@ -36,6 +36,22 @@ def test_bool_judge_without_a_score_range_is_fine(tmp_path):
+     assert cfg.judges[0].score_range is None
+
+
++@pytest.mark.parametrize("value", ["0", "-1", "true", "2.5", "'8192'"])
++def test_completion_budget_must_be_a_positive_integer(tmp_path, value):
++    with pytest.raises(ValueError, match="'max_tokens' must be an integer >= 1"):
++        _config(tmp_path, f"  - {{name: j, prompt: p, max_tokens: {value}}}\n")
++
++
++def test_completion_budget_is_parsed_for_prompt_judges(tmp_path):
++    cfg = _config(tmp_path, "  - {name: j, prompt: p, feedback_type: bool, max_tokens: 16384}\n")
++    assert cfg.judges[0].max_tokens == 16384
++
++
++def test_completion_budget_rejects_non_sdk_judges(tmp_path):
++    with pytest.raises(ValueError, match="'max_tokens' requires an SDK-backed prompt judge"):
++        _config(tmp_path, "  - {name: j, check: 'return True', max_tokens: 16384}\n")
++
++
+ def test_int_judge_may_not_declare_fractional_bounds(tmp_path):
+     with pytest.raises(ValueError, match="cannot express the fractional"):
+         _config(tmp_path, "  - {name: j, feedback_type: int, score_range: [0, 2.5], "
+diff --git a/tests/test_events.py b/tests/test_events.py
+index e08beeb..70a3cec 100644
+--- a/tests/test_events.py
++++ b/tests/test_events.py
+@@ -575,6 +575,40 @@ class TestLoadCaseRecord:
+         record = load_case_record(case_dir, config)
+         assert record["events"] == []
+
++    def test_structured_harbor_stdout_supplies_conversation_and_tool_trace(self, tmp_path):
++        from agent_eval.config import EvalConfig
++        from score import _render_jinja2_template, load_case_record
++
++        stdout = _to_stdout([
++            make_assistant("msg_001", text="I checked the file."),
++            {"type": "assistant", "message": {"id": "msg_002", "content": [
++                {"type": "tool_use", "id": "read-1", "name": "Read",
++                 "input": {"file_path": "/workspace/observation.txt"}},
++            ]}},
++            {"type": "system", "subtype": "thinking_tokens", "thinking_tokens": 1000},
++        ])
++        (tmp_path / "stdout.log").write_text(stdout)
++        record = load_case_record(tmp_path, EvalConfig(), run_id="trial")
++        prompt = _render_jinja2_template("{{ conversation }}\n{{ tool_trace }}", {}, record)
++
++        assert record["stdout"] == stdout
++        assert "I checked the file." in record["conversation"]
++        assert "/workspace/observation.txt" in prompt
++        assert "thinking_tokens" not in prompt
++
++    @pytest.mark.parametrize("enable_events", [True, False])
++    def test_stdout_plain_text_remains_visible(self, tmp_path, enable_events):
++        from agent_eval.config import EvalConfig
++        from score import load_case_record
++
++        (tmp_path / "stdout.log").write_text("Plain response")
++        config = EvalConfig()
++        config.traces.events = enable_events
++        record = load_case_record(tmp_path, config)
++
++        assert record["events"] == []
++        assert record["conversation"] == "Plain response"
++
+
+ # ---------------------------------------------------------------------------
+ # T010: {{ conversation }} rendering
+diff --git a/tests/test_score_builtin.py b/tests/test_score_builtin.py
+index f077328..2c68ba7 100644
+--- a/tests/test_score_builtin.py
++++ b/tests/test_score_builtin.py
+@@ -1397,6 +1397,26 @@ class TestLLMJudgeWiring:
+         kwargs = self._request(judge_verdict="auto", feedback_type="int", verdict="tool")
+         assert kwargs["tool_choice"] == {"type": "tool", "name": "submit_score"}
+
++    def test_anthropic_completion_budget(self):
++        assert self._request()["max_tokens"] == 4096
++        assert self._request(max_tokens=16384)["max_tokens"] == 16384
++
++    @pytest.mark.parametrize("model, token_param", [
++        ("gpt-4o", "max_tokens"),
++        ("gpt-5", "max_completion_tokens"),
++    ])
++    def test_openai_completion_budget(self, model, token_param):
++        import score
++
++        config = EvalConfig(name="t", skill="t")
++        config.models = ModelsConfig(judge=model, judge_verdict="tool")
++        jc = JudgeConfig(name="j", prompt="rate it", feedback_type="bool",
++                         max_tokens=16384)
++        client = _or_client(_or_ok())
++        with patch("score._get_openai_client", return_value=client):
++            assert score._load_llm_judge(jc, config)(outputs={})[0] is True
++        assert client.calls[0][token_param] == 16384
++
+
+ class TestSignedScale:
+     """A preference judge on [-1, 1] must not have its verdict inverted."""
+@@ -2328,6 +2348,50 @@ def _response_format_refusal():
+                      "raw": "response_format json_schema is not supported by this model"}})
+
+
++@pytest.mark.parametrize("feedback_type", ["bool", "score"])
++def test_anthropic_tool_truncation_is_a_judge_error(feedback_type):
++    import score
++
++    client = _anthropic_client(_anthropic_text("", stop_reason="max_tokens"))
++    with patch("score._get_anthropic_client", return_value=client), \
++            pytest.raises(JudgeProviderError) as exc:
++        score._call_structured_judge("p", "model", feedback_type, verdict="tool")
++    assert exc.value.error_type == "truncated"
++    assert exc.value.verdict_transport == "tool"
++
++
++@pytest.mark.parametrize("samples", [1, 3])
++def test_tool_truncation_is_recorded_without_a_verdict(tmp_path, samples):
++    import score
++
++    config = EvalConfig(name="t", skill="t")
++    config.models = ModelsConfig(judge="claude-sonnet-4-6", judge_verdict="tool")
++    config.judges = [JudgeConfig(name="j", prompt="rate it", samples=samples)]
++    client = _anthropic_client(_anthropic_text("", stop_reason="max_tokens"))
++    with patch("score._get_anthropic_client", return_value=client):
++        result = score.score_cases(score.load_judges(config), [tmp_path], config)
++    record = result["per_case"][tmp_path.name]["j"]
++    assert record["value"] is None
++    assert record["error_type"] == "truncated"
++    assert record["verdict_transport"] == "tool"
++
++
++@pytest.mark.parametrize("feedback_type", ["bool", "score"])
++@pytest.mark.parametrize("degraded", [False, True])
++def test_openai_tool_truncation_is_a_judge_error(feedback_type, degraded):
++    import score
++
++    reply = _or_response(tool_name=None, content=None, finish_reason="length")
++    client = _or_client(*([_tool_choice_400(), reply] if degraded else [reply]))
++    try:
++        with pytest.raises(JudgeProviderError) as exc:
++            score._call_structured_judge_openai("p", "model", feedback_type, client=client, verdict="tool")
++    finally:
++        score._reset_tool_choice_fallbacks()
++    assert exc.value.error_type == "truncated"
++    assert exc.value.verdict_transport == "tool"
++
++
+ class TestVerdictTransportAnthropic:
+     """Spec 015 on the Anthropic SDK: structured output first, the forced tool
+     second, `tool_choice: auto` third — learnt once per model and run."""
+diff --git a/website/reference/config/judges.md b/website/reference/config/judges.md
+index dd8a5e8..bc747e7 100644
+--- a/website/reference/config/judges.md
++++ b/website/reference/config/judges.md
+@@ -82,6 +82,7 @@ flowchart TD
+ | `if` | string | all | Python expression over `annotations`/`outputs`; skip the case when false. |
+ | `feedback_type` | string | LLM, agent (validated on every judge) | `bool` selects a `passed` verdict; anything else — **including omitting it** — selects a numeric `score` on `score_range`. **Never inferred** from the rubric text. `int`/`float` force integer/continuous scoring; when omitted, integer-ness follows the bounds: whole bounds score as an integer, fractional bounds (e.g. `[0, 2.5]`) as a number. `bool` + `score_range`, and `int` + fractional bounds, are rejected at load on any judge type. |
+ | `model` | string | LLM, agent | Per-judge model override (highest precedence). |
++| `max_tokens` | positive integer | LLM (SDK-backed prompt judges) | Completion token budget for the verdict, including reasoning where the provider counts it. Defaults to 4096. OpenRouter's `provider_options.max_tokens` takes precedence when set. |
+ | `samples` | int | LLM, agent | Run N times per case and reduce (median/majority). Default `1`. |
+ | `examples` | mapping | LLM, agent | Few-shot exemplars harvested from prior runs' human review labels and injected into the prompt; see [Few-shot examples from human reviews](#few-shot-examples-from-human-reviews-examples). Rejected at load on `check`/`builtin`/`code` judges and on the reserved `pairwise` judge. |
+ | `verdict` | string | LLM (SDK-backed) | Verdict transport for this judge — `auto`, `json_schema` or `tool` — overriding `models.judge_verdict`; see [Verdict transport](#verdict-transport). Rejected at load for any other value. |

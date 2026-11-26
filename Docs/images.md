@@ -17,7 +17,7 @@ make push IMAGE_REPOSITORY=quay.io/example/agent-eval-harness VERSION=v1.0.6
 
 | Build target | Tag suffix | Contents |
 |---|---|---|
-| `agent-eval-harness` | `runner` | Complete evaluation CLI with included scanners, storage/model clients, and unchanged AEH. |
+| `agent-eval-harness` | `runner` | Complete evaluation CLI with included scanners, storage/model clients, and the pinned AEH runtime. |
 | `aeh-trial` | `trial` | Claude Code, native AEH verifier, and stdio mock MCP executable. |
 
 Resulting tags use `<repository>:<version>-<suffix>`. `make push-agent-eval-harness`
@@ -49,8 +49,7 @@ are unchanged.
 The evaluation image exports its scanner, runner, model, storage, and tracing
 dependencies from `uv.lock`, installs those exact versions, then installs the CLI.
 Harbor and the Kubernetes client orchestrate trials. Local installs and the
-evaluation image use the same scanner packages. The complete pinned AEH source
-distribution is installed unchanged.
+evaluation image use the same scanner packages.
 The trial image contains upstream AEH's verifier/scoring code, Claude Code, and
 the mock MCP server. Harbor transfers cases and skills into trial pods.
 
@@ -63,11 +62,14 @@ contract after upstream removed its submission command. Quality scanner images
 must contain this adapter; see [scanner upgrade compatibility](scanner-upgrade.md).
 
 Both AEH images install the complete AEH release `v1.57.1`, pinned to commit
-`8a15a8b687b5561903827805eaae8b438bde9954`. The local runtime installer uses
-the same pin from `abevalflow/execution/runtime.py`. Keep both pins aligned.
-The application wheel contains no AEH implementation. Each image retains the
-upstream checkout, its templates, skills, and license and installs it editable
-without changing tracked source files.
+`8a15a8b687b5561903827805eaae8b438bde9954`. Both images and the local
+runtime installer apply the same
+[judge backport](../abevalflow/execution/aeh-v1.57.1-judge.patch). The backport
+normalizes Harbor traces, supports a per-judge completion budget, and records
+truncated tool verdicts as judge errors. Revalidate the patch when changing the
+base revision. The local installer includes the patch checksum in its cache
+key. Each image retains the complete AEH checkout, including its templates,
+skills, and license, and installs it editable.
 
 The mock server uses commit `f68734ac68e504f4856c7a1d25e01919b95b3bb7`.
 `MOCK_SHA` requires a full commit SHA. Claude Code is pinned through

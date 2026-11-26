@@ -10,10 +10,13 @@ RUN uv export --frozen --no-dev --extra runner --extra llm --extra storage --ext
     && rm /tmp/runtime-requirements.txt
 ARG AEH_REPO=https://github.com/fullsend-ai/agent-eval-harness.git
 ARG AEH_SHA=8a15a8b687b5561903827805eaae8b438bde9954
+COPY abevalflow/execution/aeh-v1.57.1-judge.patch /tmp/aeh-judge.patch
 RUN git init /opt/aeh/source \
     && git -C /opt/aeh/source remote add origin "${AEH_REPO}" \
     && git -C /opt/aeh/source fetch --depth 1 origin "${AEH_SHA}" \
     && git -C /opt/aeh/source checkout --detach FETCH_HEAD \
+    && git -C /opt/aeh/source apply /tmp/aeh-judge.patch \
+    && rm /tmp/aeh-judge.patch \
     && pip install --no-cache-dir --no-deps --editable /opt/aeh/source
 ENV ABEVAL_AEH_ROOT=/opt/aeh/source
 COPY abevalflow /opt/agent-eval-harness/abevalflow

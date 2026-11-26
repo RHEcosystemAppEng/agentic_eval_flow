@@ -1,1 +1,1 @@
-"""Opt-in transport compatibility for isolated, unchanged AEH Python processes."""
+"""Opt-in transport compatibility for isolated AEH Python processes."""

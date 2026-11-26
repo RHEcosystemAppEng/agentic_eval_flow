@@ -1,4 +1,4 @@
-"""Install and invoke a complete, unchanged upstream AEH distribution."""
+"""Install and invoke the pinned AEH distribution with its judge backport."""
 
 from __future__ import annotations
 
@@ -8,11 +8,13 @@ import shutil
 import subprocess
 import sys
 from dataclasses import dataclass
+from hashlib import sha256
 from pathlib import Path
 
 AEH_REPOSITORY = "https://github.com/fullsend-ai/agent-eval-harness.git"
 AEH_VERSION = "1.57.1"
 AEH_REVISION = "8a15a8b687b5561903827805eaae8b438bde9954"
+AEH_PATCH = Path(__file__).with_name("aeh-v1.57.1-judge.patch")
 HARBOR_VERSION = "0.25.0"
 
 
@@ -22,7 +24,8 @@ class RuntimeUnavailable(ValueError):
 
 def default_installation() -> Path:
     cache = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache"))
-    return cache / "abeval" / "aeh" / AEH_REVISION
+    patch_id = sha256(AEH_PATCH.read_bytes()).hexdigest()[:12]
+    return cache / "abeval" / "aeh" / f"{AEH_REVISION}-{patch_id}"
 
 
 @dataclass(frozen=True)
@@ -111,6 +114,7 @@ def install_runtime(directory: Path | None = None, python: Path | None = None) -
         ["git", "-C", str(source), "remote", "add", "origin", AEH_REPOSITORY],
         ["git", "-C", str(source), "fetch", "--depth", "1", "origin", AEH_REVISION],
         ["git", "-C", str(source), "checkout", "--detach", "FETCH_HEAD"],
+        ["git", "-C", str(source), "apply", str(AEH_PATCH)],
         [str(interpreter), "-m", "venv", str(destination / ".venv")],
         [
             str(destination / ".venv/bin/python"),

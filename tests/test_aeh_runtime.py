@@ -8,6 +8,7 @@ from unittest.mock import patch
 
 import pytest
 
+from abevalflow.execution import runtime as runtime_module
 from abevalflow.execution.runtime import AEHRuntime, RuntimeUnavailable, install_runtime, resolve_runtime
 
 
@@ -68,3 +69,25 @@ def test_failed_installation_is_retryable_and_existing_installation_is_preserved
     with pytest.raises(FileExistsError):
         install_runtime(destination)
     assert sentinel.read_text() == "existing installation"
+
+
+def test_managed_runtime_applies_patch_before_installing_dependencies(tmp_path):
+    destination = tmp_path / "external"
+    with patch("subprocess.run") as run, patch.object(AEHRuntime, "validate"):
+        install_runtime(destination)
+    commands = [call.args[0] for call in run.call_args_list]
+    source = str(destination / "source")
+    checkout = ["git", "-C", source, "checkout", "--detach", "FETCH_HEAD"]
+    apply_patch = ["git", "-C", source, "apply", str(runtime_module.AEH_PATCH)]
+    assert commands[commands.index(checkout) + 1] == apply_patch
+    assert commands.index(apply_patch) < next(i for i, args in enumerate(commands) if "venv" in args)
+
+
+def test_managed_runtime_cache_changes_with_patch_contents(tmp_path, monkeypatch):
+    backport = tmp_path / "judge.patch"
+    monkeypatch.setattr(runtime_module, "AEH_PATCH", backport)
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path))
+    backport.write_text("original")
+    original = runtime_module.default_installation()
+    backport.write_text("revised")
+    assert runtime_module.default_installation() != original
