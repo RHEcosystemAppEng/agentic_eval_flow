@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 
 from abevalflow.config.runtime import RuntimeConfig
 from abevalflow.llm_client import LLMResult, chat_completion_with_usage
 from abevalflow.review.submission import review_submission
+
+REVIEW_RETRY_TOKENS = 16384
 
 
 class ReviewService:
@@ -26,12 +29,27 @@ class ReviewService:
         )
         self.model = config.llm_model
 
-    def complete(self, **kwargs) -> LLMResult:
-        return chat_completion_with_usage(
-            client=self.client,
-            model=self.model,
-            temperature=kwargs.pop("temperature", None),
+    def complete(self, *, max_tokens=4096, **kwargs) -> LLMResult:
+        request = {
+            "client": self.client,
+            "model": self.model,
+            "temperature": kwargs.pop("temperature", None),
             **kwargs,
+        }
+        first = chat_completion_with_usage(max_tokens=max_tokens, **request)
+        if first.finish_reason != "length":
+            return first
+        if max_tokens >= REVIEW_RETRY_TOKENS:
+            raise ValueError(f"LLM review reached its {max_tokens}-token completion limit")
+
+        retry = chat_completion_with_usage(max_tokens=REVIEW_RETRY_TOKENS, **request)
+        if retry.finish_reason == "length":
+            raise ValueError(f"LLM review reached its {REVIEW_RETRY_TOKENS}-token completion limit")
+        return replace(
+            retry,
+            prompt_tokens=first.prompt_tokens + retry.prompt_tokens,
+            completion_tokens=first.completion_tokens + retry.completion_tokens,
+            total_tokens=first.total_tokens + retry.total_tokens,
         )
 
     def review_submission(self, submission):

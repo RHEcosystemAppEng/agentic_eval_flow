@@ -19,6 +19,7 @@ class LLMResult:
     completion_tokens: int
     total_tokens: int
     model: str
+    finish_reason: str | None = None
 
 
 logger = logging.getLogger(__name__)
@@ -84,7 +85,8 @@ def chat_completion_with_usage(
             _set_span_status_error(span, str(exc))
             raise
 
-        content = response.choices[0].message.content or ""
+        choice = response.choices[0]
+        content = choice.message.content or ""
         usage = response.usage
         prompt_tokens = usage.prompt_tokens if usage else 0
         completion_tokens = usage.completion_tokens if usage else 0
@@ -106,4 +108,5 @@ def chat_completion_with_usage(
             completion_tokens=completion_tokens,
             total_tokens=prompt_tokens + completion_tokens,
             model=model,
+            finish_reason=getattr(choice, "finish_reason", None),
         )
