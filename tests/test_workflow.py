@@ -8,6 +8,8 @@ import pytest
 
 from abevalflow.cli.main import main
 from abevalflow.config.runtime import resolve_config
+from abevalflow.reporting.html import render_skill_report
+from abevalflow.results.run import RunResult
 from abevalflow.workflow.service import load_run, run
 
 
@@ -52,6 +54,32 @@ def test_full_static_workflow_produces_local_scorecard(catalog, tmp_path):
     ).read_bytes()
     with pytest.raises(FileExistsError):
         run(config)
+
+
+@pytest.mark.parametrize(
+    ("dimensions", "has_finding"),
+    [
+        ({"Clarity": {"score": 0.8, "finding": "Clear & specific"}}, True),
+        ([{"name": "Clarity", "score": 0.8, "notes": "Clear & specific"}, None, {}], True),
+        (None, False),
+        ("unexpected", False),
+    ],
+)
+def test_skill_report_replays_saved_review_dimensions(tmp_path, dimensions, has_finding):
+    review_path = tmp_path / "skill-review.json"
+    review_path.write_text(json.dumps({"dimensions": dimensions, "overall_score": 0.86, "recommendation": "pass"}))
+    original_review = review_path.read_bytes()
+    result = RunResult(run_id="saved-review", skill="demo", source_revision="test-revision", evaluator_version="test")
+    scorecard = {"recommendation": "pass"}
+
+    report, _ = render_skill_report(tmp_path, result, scorecard)
+    first_render = report.read_bytes()
+    render_skill_report(tmp_path, result, scorecard)
+
+    assert report.read_bytes() == first_render
+    assert review_path.read_bytes() == original_review
+    assert b"pass \xc2\xb7 86/100" in first_render
+    assert (b"<th>Clarity</th><td>80</td><td>Clear &amp; specific</td>" in first_render) == has_finding
 
 
 def test_failure_keeps_evidence_and_skips_live_evaluation(catalog, tmp_path):

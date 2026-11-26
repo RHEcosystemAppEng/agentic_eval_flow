@@ -543,14 +543,21 @@ def _case_section(report: dict, reports_dir: Path, skill_name: str) -> str:
 def _review_section(review: dict, title: str, anchor: str, filename: str | None = None) -> str:
     if not review:
         return ""
-    dimensions = review.get("dimensions", {})
+    dimensions = review.get("dimensions")
+    if isinstance(dimensions, dict):
+        entries = dimensions.items()
+    elif isinstance(dimensions, list):
+        entries = ((item.get("name"), item) for item in dimensions if isinstance(item, dict))
+    else:
+        entries = ()
     rows = []
-    for name, item in dimensions.items():
-        if not isinstance(item, dict):
+    for name, item in entries:
+        if not name or not isinstance(item, dict):
             continue
         score = item.get("score")
         score_cell = f"{float(score) * 100:.0f}" if isinstance(score, (float, int)) else "—"
-        rows.append(f"<tr><th>{_esc(name)}</th><td>{score_cell}</td><td>{_esc(item.get('finding', ''))}</td></tr>")
+        finding = item.get("finding") or item.get("notes", "")
+        rows.append(f"<tr><th>{_esc(name)}</th><td>{score_cell}</td><td>{_esc(finding)}</td></tr>")
     summary = _esc(review.get("summary", "No summary was provided."))
     overall = review.get("overall_score")
     score_text = f"{float(overall) * 100:.0f}/100" if isinstance(overall, (int, float)) else "—"
