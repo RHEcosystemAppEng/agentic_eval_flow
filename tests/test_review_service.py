@@ -57,7 +57,8 @@ def test_skill_review_retries_token_cutoff_once(catalog, retry_reason):
         SimpleNamespace(
             choices=[
                 SimpleNamespace(
-                    message=SimpleNamespace(content='{"recommendation": "pass"}'), finish_reason=retry_reason
+                    message=SimpleNamespace(content='```json\n{"recommendation": "pass"}\n```'),
+                    finish_reason=retry_reason,
                 )
             ],
             usage=SimpleNamespace(prompt_tokens=10, completion_tokens=4500),

@@ -185,6 +185,23 @@ def _normalize_assessment(assessment: dict, *, engine: str | None = None) -> dic
     return assessment
 
 
+def parse_review_response(content: str) -> dict:
+    """Read an assessment object, including one surrounded by Markdown or prose."""
+    try:
+        assessment = json.loads(content)
+    except json.JSONDecodeError as exc:
+        start = content.find("{")
+        if start < 0:
+            raise ValueError("LLM review response is not valid JSON") from exc
+        try:
+            assessment, _ = json.JSONDecoder().raw_decode(content, start)
+        except json.JSONDecodeError as wrapped:
+            raise ValueError("LLM review response is not valid JSON") from wrapped
+    if not isinstance(assessment, dict):
+        raise ValueError("LLM review response must be a JSON object")
+    return assessment
+
+
 def review_submission(submission_dir: Path, *, complete) -> dict:
     """Run AI quality review and return the structured assessment."""
     meta_path = submission_dir / "metadata.yaml"
@@ -230,20 +247,7 @@ def review_submission(submission_dir: Path, *, complete) -> dict:
         temperature=0.2,
         max_tokens=4096,
     )
-    response_text = llm_result.content
-
-    try:
-        assessment = json.loads(response_text)
-    except json.JSONDecodeError:
-        import re
-
-        json_match = re.search(r"\{.*\}", response_text, re.DOTALL)
-        if json_match:
-            assessment = json.loads(json_match.group())
-        else:
-            raise ValueError("LLM review response is not valid JSON")
-
-    assessment = _normalize_assessment(assessment, engine=engine)
+    assessment = _normalize_assessment(parse_review_response(llm_result.content), engine=engine)
     assessment["token_usage"] = {
         "prompt_tokens": llm_result.prompt_tokens,
         "completion_tokens": llm_result.completion_tokens,

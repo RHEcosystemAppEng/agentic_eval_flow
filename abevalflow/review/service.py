@@ -2,12 +2,11 @@
 
 from __future__ import annotations
 
-import json
 from dataclasses import replace
 
 from abevalflow.config.runtime import RuntimeConfig
 from abevalflow.llm_client import LLMResult, chat_completion_with_usage
-from abevalflow.review.submission import review_submission
+from abevalflow.review.submission import parse_review_response, review_submission
 
 REVIEW_RETRY_TOKENS = 16384
 
@@ -68,8 +67,8 @@ class ReviewService:
             ],
             max_tokens=4096,
         )
-        assessment = json.loads(result.content)
-        if not isinstance(assessment, dict) or assessment.get("recommendation") not in {"pass", "warn", "fail"}:
+        assessment = parse_review_response(result.content)
+        if assessment.get("recommendation") not in {"pass", "warn", "fail"}:
             raise ValueError("Review did not return a valid assessment")
         assessment["token_usage"] = {
             "prompt_tokens": result.prompt_tokens,
