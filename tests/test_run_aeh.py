@@ -354,7 +354,11 @@ class TestPairwiseExecution:
             output_base=output_base,
             run_id="run-123",
             score_py_path=score_py,
+            comparison_model="anthropic:/judge-override",
         )
+        (comparison,) = [call.args[0] for call in mock_run.call_args_list if "pairwise" in call.args[0]]
+        assert comparison[comparison.index("--judge") + 1] == "pairwise"
+        assert comparison[comparison.index("--model") + 1] == "anthropic:/judge-override"
 
         assert "control_dir" in result
         assert "treatment_dir" in result

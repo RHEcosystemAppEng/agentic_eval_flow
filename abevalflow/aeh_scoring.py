@@ -165,27 +165,26 @@ def load_judge_score_ranges(config_path: Path | str | None) -> dict[str, tuple[f
     return ranges
 
 
-def load_judge_weights(config_path: Path | str | None) -> dict[str, float]:
+def load_weighted_reward(config_path: Path | str | None) -> tuple[dict[str, float], bool]:
     """Read the configured reward weights from an AEH eval config.
 
-    Judges omitted from ``reward.weights`` are diagnostics and must not alter
-    the reward. Persisting this mapping makes each aggregate explainable.
+    Harbor enables boolean gates by default for a configured reward.
     """
     if config_path is None:
-        return {}
+        return {}, False
     path = Path(config_path)
     if not path.is_file():
-        return {}
+        return {}, False
     try:
         data = yaml.safe_load(path.read_text()) or {}
     except (OSError, yaml.YAMLError):
-        return {}
+        return {}, False
     if not isinstance(data, dict):
-        return {}
+        return {}, False
     reward = data.get("reward") or {}
     weights = reward.get("weights") if isinstance(reward, dict) else None
     if not isinstance(weights, dict):
-        return {}
+        return {}, False
     result: dict[str, float] = {}
     for name, raw_weight in weights.items():
         try:
@@ -194,7 +193,26 @@ def load_judge_weights(config_path: Path | str | None) -> dict[str, float]:
             continue
         if name and weight > 0:
             result[str(name)] = weight
-    return result
+    return result, reward.get("gate", True) is True
+
+
+def load_judge_weights(config_path: Path | str | None) -> dict[str, float]:
+    weights, _ = load_weighted_reward(config_path)
+    return weights
+
+
+def judge_skipped_by_condition(result: Any) -> bool:
+    """Recognize the explicit skip record emitted by the pinned AEH scorer."""
+    if not isinstance(result, dict) or "value" not in result or result["value"] is not None:
+        return False
+    rationale = result.get("rationale")
+    return (
+        not result.get("error")
+        and not result.get("error_type")
+        and isinstance(rationale, str)
+        and rationale.startswith("Skipped: condition '")
+        and rationale.endswith("' is false")
+    )
 
 
 def _normalize_numeric_value(
@@ -254,6 +272,7 @@ def case_reward_from_judges(
     case_data: Any,
     score_ranges: dict[str, tuple[float, float]] | None = None,
     judge_weights: dict[str, float] | None = None,
+    gate: bool = False,
 ) -> float | None:
     """Derive a single grounded reward from one case's judge results.
 
@@ -265,7 +284,8 @@ def case_reward_from_judges(
 
     When ``judge_weights`` is supplied, only configured reward judges
     participate. Their normalized values (booleans map to 0/1) are combined as
-    a weighted mean. A missing or errored weighted judge makes the derived
+    a weighted mean over applicable judges. Enabled boolean gates can zero the
+    reward. A missing or errored weighted judge makes the derived
     score unavailable. Without weights, retain the legacy numeric-mean and
     boolean-gate behavior for older submissions.
 
@@ -291,6 +311,8 @@ def case_reward_from_judges(
             if weight <= 0:
                 continue
             result = case_data.get(name)
+            if judge_skipped_by_condition(result):
+                continue
             if result is None or _judge_errored(result):
                 return None
             value = result.get("value") if isinstance(result, dict) and "value" in result else result
@@ -303,7 +325,13 @@ def case_reward_from_judges(
                 return None
             weighted_score += normalized * weight
             total_weight += weight
-        return weighted_score / total_weight if total_weight > 0 else None
+        if total_weight == 0:
+            return None
+        if gate and any(
+            (result.get("value") if isinstance(result, dict) else result) is False for result in case_data.values()
+        ):
+            return 0.0
+        return weighted_score / total_weight
 
     if isinstance(case_data.get("reward"), (int, float)) and not isinstance(case_data.get("reward"), bool):
         return float(case_data["reward"])

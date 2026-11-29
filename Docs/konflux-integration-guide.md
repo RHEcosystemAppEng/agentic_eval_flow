@@ -1,84 +1,59 @@
-# Konflux integration
+# Integrate the evaluator with a Konflux Component
 
-## Per-plugin release candidates (CLI 0.6.1)
+A Component build evaluates the whole plugin at the trusted clone's revision. The calling Pipeline selects the plugin, tiers, credentials, image digest and destinations. The CLI executes the batch, binds the results to the package and reports execution outcomes. Managed Enterprise Contract (EC) applies market requirements later.
 
-Tier selection is owned by the Konflux build: normal PRs use Tier 1, and
-post-merge `auto` selects both tiers when the exact merged MR has `evaluate`.
-The CLI accepts only the resolved tiers and records those in component evidence.
-An unrequested tier is emitted as `SKIPPED`, including the batch aggregate and
-Tekton result. Skipped tiers are non-failing for result emission; managed EC
-and release policies independently require the evidence appropriate to a market.
+The Telco reference is `ai-sandbox` commit `e40de6604ff565614c183d2e968da3c7c737693d` on `fix/rh-telco-v5.1-streaming-digest`. Read `spec.pipelineRef.params` for the build Pipeline bundle, then `spec.params` for the Task bundles, images and runtime settings. For a past run, use its resolved digests. [Telco pull request](https://github.com/nemerna/ai-sandbox/blob/e40de6604ff565614c183d2e968da3c7c737693d/.tekton/rh-telco-pull_request.yaml) · [Telco push](https://github.com/nemerna/ai-sandbox/blob/e40de6604ff565614c183d2e968da3c7c737693d/.tekton/rh-telco-push.yaml) · [v5.1 runtime pins](images.md#telco-v51-runtime-pins)
 
-The `per-plugin-componnent` integration uses one Konflux Component per plugin.
-Its trusted preparation task generates `.konflux/package/manifest.json` and the
-complete skill inventory. Pass that inventory to `abeval batch`; a release
-candidate must not evaluate only changed skills.
+## Model settings in the Telco push
 
-Before attaching the archive, invoke:
+The push sets `tiers: auto`. It looks up the merged PR on `https://github.com/openshift-kni/ai-sandbox` against target branch `main`. The `evaluate` label selects Tier 2. The pull request invocation selects Tier 1 and omits the push's model overrides. Preserve each model string exactly when reproducing the push configuration. [Push parameters](https://github.com/nemerna/ai-sandbox/blob/e40de6604ff565614c183d2e968da3c7c737693d/.tekton/rh-telco-push.yaml)
 
-```sh
-abeval batch-package --batch-dir /workspace/batch \
-  --component-manifest /source/.konflux/package/manifest.json \
-  --image-url "$IMAGE_URL" --image-digest "$IMAGE_DIGEST"
-```
+| Role | Push setting | Where it runs |
+|---|---|---|
+| Advisory skill and submission review | `llm-model=rits/zai-org/glm-5-3`, `llm-api-base=https://api.enmaas.devshift.net/v1`, `skill-review=true`, `submission-review=on` | Evaluator, for the selected review phases |
+| Trial agent | `aeh-model-override=anthropic/rits/zai-org/glm-5-3`, `agent-api-base=https://api.enmaas.devshift.net` | Control and treatment workload pods |
+| Per-case rubric judges and final A/B judge | `aeh-judge-model-override=anthropic:/rits/zai-org/glm-5-3` | Trial verifier for each applicable rubric, evaluator for the final comparison |
 
-This validates the batch against the package inventory and source commit, binds
-every run to its built image, and includes `component-evaluation.json` in the
-report archive. Generated `.konflux` build outputs are excluded from isolated
-evaluation staging. Internal file links in plugin content are materialized by
-the trusted packager before image construction.
+Both arm configs declare `gemini-2.5-pro` for `models.skill` and `models.judge`. The explicit GLM settings above take precedence on the push. Both arms set a 900-second agent timeout and a 1,200-second verifier deadline. The applicable `case_rubric` or `single_rubric` allows 65,536 completion tokens. The final pairwise judge uses its own streamed comparison budget, starting at 16,384 tokens and retrying a truncated response at 32,768. [Control config](https://github.com/nemerna/ai-sandbox/blob/e40de6604ff565614c183d2e968da3c7c737693d/agentic-plugins/submissions/rh-telco/rds-policy-update/eval-control.yaml) · [Treatment config](https://github.com/nemerna/ai-sandbox/blob/e40de6604ff565614c183d2e968da3c7c737693d/agentic-plugins/submissions/rh-telco/rds-policy-update/eval-treatment.yaml) · [Judge backport](../abevalflow/execution/aeh-v1.57.1-judge.patch)
 
-`batch-results` emits standard `TEST_OUTPUT` and `IMAGES_PROCESSED` in addition
-to the existing tier/publication results. `PLUGIN_EVALUATION` contains compact
-identity, coverage, and a SHA-256 digest of the component evidence. Chains signs
-these task results and the report artifact reference. Detailed failed checks
-remain failed even when authored policies mark them advisory; managed EC
-release policy determines whether they qualify for a market.
+## From a prepared package to signed evidence
 
-Standalone and legacy batches keep their existing verdict behavior. PostgreSQL
-schema v2 is unchanged. Release orchestration and registry operations remain
-outside the CLI; see `plugin-pipeline/konflux/README.md` in the sibling repository.
-
-Use the installed `abeval` CLI from a task or runner image. The
-[CLI reference](cli.md) lists flags, environment variables, defaults, and exit
-codes. Submission files define cases, models, judges, and policy.
-
-## Ownership
-
-| Konflux task | Evaluation CLI |
+| Input from `plugin-component-build` | Used by `aeh-skill-eval` |
 |---|---|
-| Retrieve trusted source artifacts and select changed skills. | Stage an isolated source copy. |
-| Pass changed skill IDs to one batch invocation. | Sequence existing single-skill workflows and retry timed-out AEH arms. |
-| Mount kubeconfig, inject credentials, and provide image references. | Validate inputs, run scans/reviews, and orchestrate remote AEH trials. |
-| Provide a shared workspace across task steps. | Record phase evidence and generate reports in a run directory. |
-| Convert run evidence to Tekton results and attach OCI evidence. | Return structured JSON and documented exit codes. |
-| Select publication destinations. | Publish to PostgreSQL, S3, or Compass when requested. |
+| `prepare-plugin.results.SCRIPT_ARTIFACT` | The Task restores the prepared source and reads `.konflux/package/manifest.json` there. |
+| `prepare-plugin.results.SCRIPT_OUTPUT_ARRAY[*]` | Task parameter `changed-skills` carries **every packaged** `<plugin>/<skill>` ID, in order, into `abeval batch --skill-ids`. Path changes only select which Component builds. |
+| `clone-repository.results.commit` and `select-evaluation-tiers.results.tiers` | `submission-revision` binds the batch to the clone. The Pipeline resolves `auto` before the CLI sees `1` or `1,2`. |
+| `build-image-index.results.IMAGE_URL` and `IMAGE_DIGEST` | The Task passes both to packaging, attachment and result emission. `evaluation-image` runs the CLI. Pipeline `trial-image` becomes Task `aeh-image` for Tier 2. |
+| `persist` and `persistence-required` | Telco's pull request selects no destinations (`''`). Its push selects `postgres` and sets `persistence-required` to `'true'`. Check the resolved Task's accepted destinations before changing this input. The standalone CLI documents its destinations in [persistence](persistence.md). |
 
-## One-command execution
+The Task uses a new `runs/<TaskRun>/` directory on the shared workspace. `abeval batch` creates `batch.json`, per-skill `runs/<index>/run.json` and reports. The following commands show the two CLI boundaries around the Task's OCI attachment. Use the Task-provided batch directory, restored source, built image, clone revision and resolved runtime settings. In this Bash example, `SKILL_IDS` is the ordered array supplied by preparation.
 
-Run from the trusted catalog root. Supply runtime configuration through task
-parameters and Secret-backed environment variables, then invoke:
+```bash
+abeval batch-package --batch-dir "$ABEVAL_OUTPUT" \
+  --component-manifest "$ABEVAL_SOURCE/.konflux/package/manifest.json" \
+  --image-url "$IMAGE_URL" --image-digest "$IMAGE_DIGEST"
 
-```sh
-abeval run ./pack/skills/my-skill --source . \
-  --tiers 1,2 --scanner-runtime local \
-  --run-id "$PIPELINE_RUN_ID" --output /workspace/evaluation \
-  --persist postgres,s3
+# The intervening Task step attaches reports.tar.gz and writes oci-attachment.json.
+abeval batch-results --batch-dir "$ABEVAL_OUTPUT" --revision "$ABEVAL_REVISION" \
+  --tiers "$EVALUATION_TIERS" --persist "$ABEVAL_PERSIST" --results-dir /tekton/results \
+  --image-url "$IMAGE_URL" --image-digest "$IMAGE_DIGEST" \
+  --artifact-file "$ABEVAL_OUTPUT/oci-attachment.json" --skill-ids "${SKILL_IDS[@]}"
 ```
 
-The CLI installation includes both scanners; `--scanner-runtime local` is the
-default locally and in the evaluation image. OCI attachment and result projection
-use existing upstream CI images.
-The run ID must satisfy the CLI's identifier rules, and the output directory
-must not already exist.
+`batch-package` checks source revision and inventory against the manifest and includes `component-evaluation.json` in `reports.tar.gz`. The Konflux step attaches the archive to the built image using artifact type `application/vnd.agentic-eval.batch-reports.v1` and returns the referrer digest. `batch-results` writes `summary.json` and bounded Task results. `PLUGIN_EVALUATION` includes the component identity, evidence hash and per-skill score projection. `skill-reports-ARTIFACT_OUTPUTS` identifies the archive. A report hash, a referrer digest and the built image digest each identify a different object. [Signed score formats and result limits](component-score-evidence.md)
 
-Provide an installed AEH runtime and `ABEVAL_TRIAL_IMAGE` for Tier 2. Mount the
-workload kubeconfig and select its namespace with `ABEVAL_KUBECONFIG` and
-`ABEVAL_NAMESPACE`. `ABEVAL_CREDENTIALS_SECRET` identifies an existing workload
-Secret with native SDK keys such as `ANTHROPIC_API_KEY` and `OPENAI_API_KEY`.
-A Secret containing only `api-key` does not supply those names automatically.
-Local review and pairwise judge credentials are separate from pod credentials;
-configure them using the [model settings](cli.md#models-and-reviews).
+Inspect `TEST_OUTPUT_TIER_A`, `TEST_OUTPUT_TIER_B`, `TEST_OUTPUT_PUBLICATION`, `TEST_OUTPUT` and `IMAGES_PROCESSED` on the TaskRun. The evaluator writes the same Tier 1 aggregate to Task `TEST_OUTPUT` and `TEST_OUTPUT_TIER_A`. Pipeline `TEST_OUTPUT` forwards the latter. The detailed reports retain individual findings. Unrequested Tier 2 is `SKIPPED`. The downstream verifier checks the archive, package and compact results before EC reads the signed provenance. See [CLI exit codes and batch commands](cli.md#existing-runs-and-exit-codes).
+
+## Run a skill independently
+
+With an installed CLI, start at the plugin source root and substitute a packaged skill ID in the plan and run commands.
+
+```sh
+abeval plan --source . --skill-id rh-sre/system-context --tiers 1
+abeval run --source . --skill-id rh-sre/system-context --tiers 1
+```
+
+For Tier 2 use the pinned AEH installation, a workload kubeconfig, pullable trial image, workload credentials and the skill's submission. Use `abeval doctor` with the intended tiers and runtime settings before starting trials. [Model, credential and workload inputs](cli.md)
 
 ## Separate container phases
 
@@ -109,45 +84,10 @@ Use `onError: continue` where needed to preserve reporting and publication after
 a failed check. The CLI retains dependency skips and failures in `run.json`;
 its exit code describes the whole run, including earlier failed phases.
 
-## Results and images
+## Ownership and troubleshooting
 
-Read `run.json` for step and publication status, `reports/scorecard.json` for
-policy/certification, and `reports/report.json` for completed AEH evaluation.
-Do not infer success from a report file's existence. See
-[persistence](persistence.md) for destinations and [images](images.md) for builds.
-Trial images must be pullable by the workload cluster and use the same AEH
-revision as the runner.
+* A missing skill or mismatched revision at packaging calls for comparing the prepared inventory and clone SHA with `batch.json`. Use a fresh output directory for another run.
+* A completed batch with a publication error calls for inspecting selected persistence outcomes in `run.json`, followed by the Task's `attach-oci-reports` and `emit-results` steps. A standalone run can retry publication with `abeval publish --run-dir`.
+* A missing score calls for checking the score contract, requested tiers, scanner availability and per-skill reports. Preserve unavailable values. The framework keeps the full evidence even when a market only requires a subset of checks.
 
-## Shared task integration
-
-Expose `tiers` and `persist` as Pipeline parameters and forward them to the
-shared task. Only the evaluation step calls the CLI:
-
-```sh
-abeval run --skill-id pack/my-skill --source /source \
-  --tiers "$EVALUATION_TIERS" --persist "$EVALUATION_PERSIST" \
-  --output /workspace/runs/taskrun-id
-```
-
-Defaults are Tier 1 and no persistence. The pipeline selects skills and tiers;
-the CLI owns source staging, checks, reviews, trial execution, reports, and
-PostgreSQL/S3/Compass publication.
-
-Konflux retrieves trusted source and packages report evidence. OCI attachment
-uses the existing digest-pinned `quay.io/konflux-ci/task-runner` image with
-`select-oci-auth`, `retry`, and `oras`. Component `image-url` and `image-digest`
-parameters select the attachment subject. Registry authentication is provided by
-Konflux; the CLI has no registry settings or OCI publishing support.
-
-For multiple skills, the shared task calls `abeval batch --skill-ids ...` once.
-It then packages reports with `batch-package`, attaches the OCI archive with the
-existing Konflux task-runner, and calls `batch-results` to emit small aggregates
-and apply static/publication gates. The batch manifest identifies every skill
-and source revision; registration consumes `summary.json` through the evidence
-workspace. No Matrix or per-skill task fanout is involved. Parallel pipeline runs
-remain allowed. The CLI's individual skill workflow and plugin staging are unchanged.
-
-Only evaluation and trial images are maintained by this project. Use the same
-AEH revision for both. Existing script-based bundles require their older images;
-migrate bundle and runtime references together. The shared task repository has
-Pipeline parameter examples and migration instructions.
+Framework maintainers build the evaluator and trial images. Catalog maintainers test the Tekton Tasks and publish Task bundles. Source repository owners consume the approved digests in their PipelineRuns. The managed team maintains producer approvals, EC policies and releases. [Runtime image runbook](images.md) · [Shared Task catalog](https://github.com/RHEcosystemAppEng/konflux-ai5-evaluation/blob/per-plugin-componnent/README.md) · [Tenant runbook](https://gitlab.cee.redhat.com/ai5-marketplace/plugin-pipeline/-/blob/per-plugin-componnent/RUNBOOK.md)

@@ -233,6 +233,7 @@ class Operations:
                 self.reports,
                 config.run_id,
                 score_py_path=config.score_script,
+                comparison_model=config.judge_model,
                 tasks_dir=tasks,
                 jobs_dir=jobs,
             )

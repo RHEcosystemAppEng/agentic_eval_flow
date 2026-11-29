@@ -118,7 +118,7 @@ def _build_fact_payload(
                     ),
                 },
             }
-        ]
+        ],
     }
 
 

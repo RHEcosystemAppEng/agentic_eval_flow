@@ -33,8 +33,7 @@ copy; MCP rewrites and generated configurations do not modify authored inputs.
 Report generation is independent of publication. External clients are loaded
 only for requested capabilities. PostgreSQL writes use a transaction per snapshot;
 S3 uses stable run prefixes. Publication destinations do not depend on each other.
-The consuming pipeline converts `run.json` into CI results and owns OCI evidence
-attachment; no Konflux-specific commands or registry clients are packaged.
+The CLI’s `batch-package` and `batch-results` commands produce the archive and Tekton results. The consuming Task attaches the archive with registry credentials. [Konflux integration](konflux-integration-guide.md)
 
 ## Dependency boundaries
 
@@ -51,7 +50,7 @@ receives an explicit child environment. Review services receive explicit client
 configuration and share the completion/token-accounting service. Pure scoring and policy functions operate without network access.
 
 AEH runs in an external, complete source installation. The runtime installer
-pins the upstream revision and installs it unchanged in an isolated environment.
+pins the upstream revision, applies the [judge backport](images.md#dependency-ownership) and installs it in an isolated environment.
 The runner invokes upstream commands in subprocesses using that environment's
 Python interpreter. No AEH implementation is included in the application wheel.
 

@@ -13,8 +13,9 @@ from abevalflow.aeh_scoring import (
     DEFAULT_AEH_THRESHOLD,
     _is_llm_or_numeric_judge,
     _judge_errored,
+    judge_skipped_by_condition,
     load_judge_score_ranges,
-    load_judge_weights,
+    load_weighted_reward,
     pairwise_outcome,
 )
 from abevalflow.aeh_scoring import (
@@ -119,6 +120,8 @@ def _compact_judge(result: Any) -> dict[str, Any] | Any:
         compact["value"] = result["value"]
     if result.get("error"):
         compact["error"] = str(result["error"])
+    if judge_skipped_by_condition(result):
+        compact["rationale"] = result["rationale"]
     if result.get("judge_type"):
         compact["judge_type"] = result["judge_type"]
     for key in ("scores", "subscores", "dimensions", "criteria", "score_range", "weight", "aggregation"):
@@ -148,10 +151,11 @@ def _mean_reward_from_per_case(
     per_case: Any,
     score_ranges: dict[str, tuple[float, float]] | None = None,
     judge_weights: dict[str, float] | None = None,
+    gate: bool = False,
 ) -> float | None:
     if not isinstance(per_case, dict) or not per_case:
         return None
-    rewards = [_case_reward(case_data, score_ranges, judge_weights) for case_data in per_case.values()]
+    rewards = [_case_reward(case_data, score_ranges, judge_weights, gate) for case_data in per_case.values()]
     scored = [r for r in rewards if r is not None]
     if not scored or (judge_weights and len(scored) != len(rewards)):
         return None
@@ -192,6 +196,7 @@ def _extract_mean_reward(
     run_dir: Path,
     score_ranges: dict[str, tuple[float, float]] | None = None,
     judge_weights: dict[str, float] | None = None,
+    gate: bool = False,
 ) -> float | None:
     """Extract mean_reward from run_result.json, summary.yaml, or per-case judges.
 
@@ -206,14 +211,13 @@ def _extract_mean_reward(
     """
     summary = _load_summary(run_dir)
     per_case = summary.get("per_case")
-    from_cases = _mean_reward_from_per_case(per_case, score_ranges=score_ranges, judge_weights=judge_weights)
-    unavailable = _scoring_unavailable_from_errors(per_case)
+    from_cases = _mean_reward_from_per_case(per_case, score_ranges=score_ranges, judge_weights=judge_weights, gate=gate)
 
     # When the submission declares reward weights, recompute from those named
     # per-case judges. Do not let an upstream aggregate silently use a different
     # formula, and do not accept a score that cannot be drilled into by case.
     if judge_weights:
-        return None if unavailable else from_cases
+        return from_cases
 
     declared = _parse_optional_float(summary.get("mean_reward"))
     run_declared: float | None = None
@@ -226,7 +230,7 @@ def _extract_mean_reward(
         except (json.JSONDecodeError, OSError):
             pass
 
-    if unavailable:
+    if _scoring_unavailable_from_errors(per_case):
         return None
     if from_cases is not None and declared is None and run_declared is None:
         return from_cases
@@ -241,6 +245,7 @@ def _trials_from_per_case(
     per_case: Any,
     score_ranges: dict[str, tuple[float, float]] | None = None,
     judge_weights: dict[str, float] | None = None,
+    gate: bool = False,
 ) -> list[dict[str, Any]]:
     """Map AEH per_case dict → TrialResult-shaped list for report.json."""
     if not isinstance(per_case, dict):
@@ -253,7 +258,7 @@ def _trials_from_per_case(
         trials.append(
             {
                 "trial_name": str(case_id),
-                "reward": _case_reward(case_data, score_ranges, judge_weights),
+                "reward": _case_reward(case_data, score_ranges, judge_weights, gate),
                 "judges": judges,
             }
         )
@@ -343,14 +348,14 @@ def aggregate_single_run(
 
     summary = yaml.safe_load(summary_path.read_text()) or {}
     score_ranges = load_judge_score_ranges(config_path)
-    judge_weights = load_judge_weights(config_path)
-    mean_reward = _extract_mean_reward(run_dir, score_ranges=score_ranges, judge_weights=judge_weights)
+    judge_weights, gate = load_weighted_reward(config_path)
+    mean_reward = _extract_mean_reward(run_dir, score_ranges=score_ranges, judge_weights=judge_weights, gate=gate)
 
     judges_full = summary.get("judges", {}) or {}
     per_case_full = summary.get("per_case", {}) or {}
     per_case_compact = _compact_per_case(per_case_full)
     run_metrics = summary.get("run_metrics")
-    trials = _trials_from_per_case(per_case_full, score_ranges=score_ranges, judge_weights=judge_weights)
+    trials = _trials_from_per_case(per_case_full, score_ranges=score_ranges, judge_weights=judge_weights, gate=gate)
 
     total_cases = len(per_case_full) if isinstance(per_case_full, dict) else 0
     stats = _grounded_variant_stats(trials)
@@ -410,8 +415,9 @@ def aggregate_single_run(
         "scoring": {
             "score_ranges": score_ranges,
             "judge_weights": judge_weights,
+            "gate": gate,
             "case_reward_method": (
-                "weighted_configured_judges_v1" if judge_weights else "numeric_mean_with_boolean_gates_v1"
+                "weighted_configured_judges_v2" if judge_weights else "numeric_mean_with_boolean_gates_v1"
             ),
         },
         "judges": judges_full,
@@ -463,10 +469,10 @@ def aggregate_pairwise_run(
 
     treatment_ranges = load_judge_score_ranges(treatment_config_path)
     control_ranges = load_judge_score_ranges(control_config_path)
-    treatment_weights = load_judge_weights(treatment_config_path)
-    control_weights = load_judge_weights(control_config_path)
+    treatment_weights, treatment_gate = load_weighted_reward(treatment_config_path)
+    control_weights, control_gate = load_weighted_reward(control_config_path)
     treatment_mean_reward = _extract_mean_reward(
-        treatment_dir, score_ranges=treatment_ranges, judge_weights=treatment_weights
+        treatment_dir, score_ranges=treatment_ranges, judge_weights=treatment_weights, gate=treatment_gate
     )
 
     control_summary = {}
@@ -474,7 +480,7 @@ def aggregate_pairwise_run(
     if control_summary_path.exists():
         control_summary = yaml.safe_load(control_summary_path.read_text())
         control_mean_reward = _extract_mean_reward(
-            control_dir, score_ranges=control_ranges, judge_weights=control_weights
+            control_dir, score_ranges=control_ranges, judge_weights=control_weights, gate=control_gate
         )
 
     pairwise = treatment_summary.get("pairwise", {})
@@ -536,9 +542,11 @@ def aggregate_pairwise_run(
         else None
     )
     treatment_trials = _trials_from_per_case(
-        treatment_per_case, score_ranges=treatment_ranges, judge_weights=treatment_weights
+        treatment_per_case, score_ranges=treatment_ranges, judge_weights=treatment_weights, gate=treatment_gate
     )
-    control_trials = _trials_from_per_case(control_per_case, score_ranges=control_ranges, judge_weights=control_weights)
+    control_trials = _trials_from_per_case(
+        control_per_case, score_ranges=control_ranges, judge_weights=control_weights, gate=control_gate
+    )
 
     treatment_stats = _grounded_variant_stats(treatment_trials)
     control_stats = _grounded_variant_stats(control_trials)
@@ -575,8 +583,9 @@ def aggregate_pairwise_run(
             "scoring": {
                 "score_ranges": treatment_ranges,
                 "judge_weights": treatment_weights,
+                "gate": treatment_gate,
                 "case_reward_method": (
-                    "weighted_configured_judges_v1" if treatment_weights else "numeric_mean_with_boolean_gates_v1"
+                    "weighted_configured_judges_v2" if treatment_weights else "numeric_mean_with_boolean_gates_v1"
                 ),
             },
             "judges": treatment_judges,
@@ -590,8 +599,9 @@ def aggregate_pairwise_run(
             "scoring": {
                 "score_ranges": control_ranges,
                 "judge_weights": control_weights,
+                "gate": control_gate,
                 "case_reward_method": (
-                    "weighted_configured_judges_v1" if control_weights else "numeric_mean_with_boolean_gates_v1"
+                    "weighted_configured_judges_v2" if control_weights else "numeric_mean_with_boolean_gates_v1"
                 ),
             },
             "judges": control_judges,

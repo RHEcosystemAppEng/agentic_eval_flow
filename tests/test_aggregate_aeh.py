@@ -111,6 +111,29 @@ class TestTrialsFromPerCase:
 
 
 class TestAggregateSingleRun:
+    @pytest.mark.parametrize("gate,expected", [(True, [0.0, 1.0]), (False, [1.0, 1.0])])
+    def test_conditionally_skipped_weighted_rubrics(self, tmp_path, gate, expected):
+        config = tmp_path / "eval.yaml"
+        config.write_text(yaml.safe_dump({"reward": {"gate": gate, "weights": {"multi": 1, "single": 1}}}))
+        skipped = {"value": None, "rationale": "Skipped: condition 'len(rubrics) > 1' is false"}
+        cases = {
+            "merge": {"artifact": {"value": False}, "multi": {"value": 1.0}, "single": skipped},
+            "topology": {"artifact": {"value": True}, "multi": skipped, "single": {"value": True}},
+        }
+        _write_summary(tmp_path, {"per_case": cases})
+        report = aggregate_single_run(tmp_path, config_path=config)
+        assert [trial["reward"] for trial in report["trials"]["treatment"]] == expected
+        assert report["mean_reward"] == sum(expected) / 2
+        assert report["per_case"]["topology"]["multi"]["rationale"] == skipped["rationale"]
+
+    @pytest.mark.parametrize("other", [{}, {"value": None}, {"value": None, "error": "provider timeout"}])
+    def test_missing_or_errored_weighted_rubric_stays_unscored(self, other):
+        weights = {"multi": 1, "single": 1}
+        assert _case_reward({"multi": {"value": 1.0}, "single": other}, judge_weights=weights) is None
+        assert _case_reward({"multi": {"value": 1.0}}, judge_weights=weights) is None
+        skipped = {"value": None, "rationale": "Skipped: condition 'enabled' is false"}
+        assert _case_reward({"multi": skipped, "single": skipped}, judge_weights=weights) is None
+
     def test_trials_match_n_trials(self, tmp_path: Path):
         run_dir = tmp_path / "aeh-hello" / "run-1"
         _write_summary(

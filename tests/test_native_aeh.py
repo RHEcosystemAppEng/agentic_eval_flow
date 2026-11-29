@@ -129,8 +129,11 @@ def test_submission_without_fixtures_registers_no_mcp_servers(mock_submission, t
 
 
 @pytest.mark.skipif(not os.environ.get("ABEVAL_TEST_AEH_ROOT"), reason="Complete external AEH runtime not selected")
-def test_unmodified_upstream_generates_and_validates_native_mcp_tasks(mock_submission, tmp_path):
+def test_native_mcp_task_generation_preserves_runtime_sources(mock_submission, tmp_path):
     runtime = resolve_runtime(Path(os.environ["ABEVAL_TEST_AEH_ROOT"]))
+    # The installer applies the packaged backport to the pinned checkout.
+    runtime_diff = ["git", "-C", str(runtime.root), "diff", "--binary", "HEAD"]
+    before = subprocess.check_output(runtime_diff)
     tasks = tmp_path / "native-tasks"
     runner = HarborRunner(model="test-agent", image="trial:test", aeh_root=runtime.root, aeh_python=runtime.python)
     runner._prepare_enriched_tasks(mock_submission, tasks)
@@ -142,7 +145,7 @@ def test_unmodified_upstream_generates_and_validates_native_mcp_tasks(mock_submi
             "assert config.environment.mcp_servers[0].transport == 'stdio'"
         )
         assert runtime.run(["-c", check, str(task / "task.toml")], environment=None, timeout=30) == 0
-    assert subprocess.run(["git", "-C", str(runtime.root), "diff", "--exit-code"], check=False).returncode == 0
+    assert subprocess.check_output(runtime_diff) == before
 
 
 @pytest.mark.skipif(
@@ -185,8 +188,8 @@ async def check():
                 assert not result.is_error, result
                 assert os.environ["EXPECTED"] in json.dumps(result.model_dump()), result
 asyncio.run(check())
-    with Path("/logs/verifier/test-stdout.txt").open("w") as output:
-        subprocess.run(["/tests/test.sh"], stdout=output, stderr=subprocess.STDOUT, check=True)
+with Path("/logs/verifier/test-stdout.txt").open("w") as output:
+    subprocess.run(["/tests/test.sh"], stdout=output, stderr=subprocess.STDOUT, check=True)
 reward = json.loads(Path("/logs/verifier/reward.json").read_text())
 assert reward.get("reward") == 1.0 or reward.get("ground_truth") == 1.0, reward
 print("Native stdio fixture and AEH verifier passed")

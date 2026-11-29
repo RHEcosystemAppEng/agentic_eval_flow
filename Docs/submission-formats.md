@@ -1,5 +1,7 @@
 # AEH submissions
 
+Plugin authors can start with the pairwise walkthrough linked from the owner guide. This reference explains the YAML fields, judges and fixtures that `abeval` consumes. The framework also includes a standalone submission to inspect alongside the catalog example. [Plugin owner guide](https://gitlab.cee.redhat.com/ai5-marketplace/agentic-plugins/-/blob/per-plugin-componnent/docs/native-plugin-publication.md) · [Standalone example](../submissions/aeh-pairwise-example/)
+
 Catalog skills live under `<pack>/skills/<skill>/SKILL.md`. An optional AEH
 submission lives at `submissions/<pack>/<skill>/` and contains:
 
@@ -78,18 +80,24 @@ calls, evidence, and outcomes. The agent should receive the task in
 annotations and check actual calls against it when order or arguments matter.
 
 For numeric LLM judges, state the score anchors in the prompt and set
-`feedback_type: float` with `score_range: [0, 1]`. A `reward` block can combine
-normalized judge values using named weights; the weights should sum to 1.0 and
-each judge should measure a distinct part of quality. Set hard workflow
-requirements as checks with `min_pass_rate: 1.0`, rather than letting a strong
-prose score hide an unauthorized or missing tool call. Keep the pairwise judge
-separate: it compares treatment and control, while weighted reward measures
-the treatment's own case quality.
+`feedback_type: float` with `score_range: [0, 1]`. For a weighted reward, the
+framework divides the weighted sum of applicable judge values by their total
+weight. A judge explicitly skipped by its `if` condition contributes no weight.
+A missing or errored weighted judge leaves the score unavailable. With
+`reward.gate: true` (the default for a configured reward), any false Boolean
+judge can zero a scored case. To require every case to satisfy a workflow
+check, set its `min_pass_rate` to `1.0` under `thresholds`. The final
+pairwise judge compares the two arms after their individual cases have been scored.
 
-Validate a submission from the `agentic_eval_flow` repository:
+The Telco treatment defines two mutually exclusive weighted rubrics, each with
+weight `1.0`, and a final judge named `pairwise`. The runtime settings and
+model overrides used with those files are documented in the integration guide.
+[Telco treatment](https://github.com/nemerna/ai-sandbox/blob/e40de6604ff565614c183d2e968da3c7c737693d/agentic-plugins/submissions/rh-telco/rds-policy-update/eval-treatment.yaml) · [Telco model settings](konflux-integration-guide.md#model-settings-in-the-telco-push)
+
+From the plugin source root containing both the pack and its `submissions/` directory, validate the authored files. This example uses the `rh-sre/system-context` submission in the consumer blueprint. [Example files](https://gitlab.cee.redhat.com/ai5-marketplace/agentic-plugins/-/tree/per-plugin-componnent/submissions/rh-sre/system-context)
 
 ```sh
-abeval validate submission submissions/<pack>/<skill>
+abeval validate submission submissions/rh-sre/system-context
 ```
 
 ## MCP fixtures
@@ -119,8 +127,7 @@ When `inputs.tools` is configured, each entry needs a nonempty `match` and the
 submission needs `tool_handlers.yaml`. `permissions.allow` and
 `permissions.deny`, when present, are lists.
 
-The checked-in `submissions/aeh-pairwise-example` demonstrates the pairwise
-submission format. Validate it with:
+From the framework checkout, validate its standalone pairwise example with the [installed CLI](cli.md):
 
 ```sh
 abeval validate submission submissions/aeh-pairwise-example

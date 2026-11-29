@@ -110,13 +110,12 @@ and the retained quality/security report contract.
 <details>
 <summary>Optional Podman/Docker scanning</summary>
 
-Choose this mode when you want container isolation. Both image flags can select
-the same published evaluation image, preferably pinned by digest:
+For container-isolated Tier 1 scanning, supply images containing the scanner executables. This example uses the Telco v5.1 runner for both. [Runtime pins](images.md#telco-v51-runtime-pins)
 
 ```sh
+RUNNER_IMAGE=quay.io/ecosystem-appeng/agent-eval-harness:v5.1-runner@sha256:2ad555cf14f959f160f74b69ea6450c51b161c656814f447025f308d8600e9e5
 abeval run ./pack/skills/my-skill --scanner-runtime podman \
-  --security-image quay.io/example/agent-eval-harness:v5.0-runner \
-  --quality-image quay.io/example/agent-eval-harness:v5.0-runner
+  --security-image "$RUNNER_IMAGE" --quality-image "$RUNNER_IMAGE"
 ```
 
 </details>

@@ -83,6 +83,7 @@ class BaseRunner(ABC):
         judge: str | None = None,
         tasks_dir: Path | None = None,
         jobs_dir: Path | None = None,
+        comparison_model: str | None = None,
         **opts: Any,
     ) -> dict[str, Any]:
         """Run pairwise A/B comparison.
@@ -156,6 +157,7 @@ class BaseRunner(ABC):
             output_base=output_base,
             score_py_path=score_py_path,
             judge=judge,
+            comparison_model=comparison_model,
         )
 
         if pairwise_exit == 0:
@@ -186,6 +188,7 @@ class BaseRunner(ABC):
         output_base: Path,
         score_py_path: Path | None = None,
         judge: str | None = None,
+        comparison_model: str | None = None,
     ) -> int:
         """Run score.py pairwise - shared across all runners.
 
@@ -215,8 +218,10 @@ class BaseRunner(ABC):
             str(treatment_config.resolve()),
         ]
 
-        if judge:
-            cmd.extend(["--judge", judge])
+        # AEH falls back to the first prompt judge if the named judge is absent.
+        cmd.extend(["--judge", judge or "pairwise"])
+        if comparison_model:
+            cmd.extend(["--model", comparison_model])
 
         env = (self.environment or os.environ).copy()
         env["AGENT_EVAL_RUNS_DIR"] = str(output_base.resolve())

@@ -4,6 +4,15 @@
 Harbor on Kubernetes/OpenShift. Install the `abeval` CLI locally or in a container.
 The same application services power single-skill runs, sequential batches, and independent container phases.
 
+## Start here
+
+| What you need | Where to start |
+|---|---|
+| Author a Tier 2 pairwise submission | Start with the [plugin owner guide](https://gitlab.cee.redhat.com/ai5-marketplace/agentic-plugins/-/blob/per-plugin-componnent/docs/native-plugin-publication.md). Look up YAML fields and judges in [submission formats](Docs/submission-formats.md). |
+| Try the CLI or interpret a run | [Install below](#install), then use the [CLI reference](Docs/cli.md) |
+| Change an evaluator or trial runtime | [Build and verify images](Docs/images.md) |
+| Integrate results into a Tekton build | [Batch and report contract](Docs/konflux-integration-guide.md) and [shared Task catalog on `per-plugin-componnent`](https://github.com/RHEcosystemAppEng/konflux-ai5-evaluation/blob/per-plugin-componnent/README.md) |
+
 ## Install
 
 Python 3.12–3.14 is supported. From a checkout:
@@ -35,7 +44,7 @@ trial agent runtime and AEH installation are needed only for Tier 2.
 
 ## External AEH runtime
 
-Tier 2 invokes the complete, unchanged Agent Eval Harness v1.57.1 distribution.
+Tier 2 uses Agent Eval Harness v1.57.1 with the [judge backport](Docs/images.md#dependency-ownership) applied by the runtime installer and images.
 Install it once in an isolated environment:
 
 ```sh
@@ -65,7 +74,7 @@ An existing complete upstream source installation can also be selected with
 virtual-environment identity. The runtime must include upstream's `skills/` and
 templates; a wheel-only AEH installation is insufficient for this release.
 The application calls upstream task generation, execution, scoring, and report
-commands without changing AEH source. Runner/trial images install the complete
+commands from that installation. Runner/trial images install the complete
 source distribution during their build. An opt-in TLS compatibility hook for
 isolated upstream Python processes is described below.
 
@@ -248,9 +257,11 @@ export ABEVAL_S3_ENDPOINT=https://minio.example
 export ABEVAL_S3_ACCESS_KEY='...'
 export ABEVAL_S3_SECRET_KEY='...'
 
-abeval run ./pack/skills/my-skill --tiers 1 --revision "$(git rev-parse HEAD)" --persist postgres,s3
-abeval publish --run-dir .abeval/runs/<run-id> --persist postgres,s3
-abeval report --run-dir .abeval/runs/<run-id>
+RUN_ID="local-$(date +%Y%m%d-%H%M%S)"
+abeval run ./pack/skills/my-skill --tiers 1 --run-id "$RUN_ID" \
+  --output ".abeval/runs/$RUN_ID" --revision "$(git rev-parse HEAD)" --persist postgres,s3
+abeval publish --run-dir ".abeval/runs/$RUN_ID" --persist postgres,s3
+abeval report --run-dir ".abeval/runs/$RUN_ID"
 ```
 
 PostgreSQL schema v2 stores plugin/skill evaluation history, tier/check results,
