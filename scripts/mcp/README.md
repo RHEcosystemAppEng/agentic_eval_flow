@@ -187,7 +187,7 @@ configured namespace, creates a ConfigMap with the fact files, and launches a
 Job that injects `entityRef` and POSTs to Compass. Dry-run is enabled by
 default.
 
-Not-evaluated checks are omitted as individual facts. Phase 2 contains eight direct checks. It does not fetch
+Not-evaluated checks are omitted as individual facts. Phase 2 contains six direct checks. It does not fetch
 `tool-name-rules` or `oauth-catalog-match` from Compass or include them in its
 summary. Publishing pipeline-generated facts to Compass remains a separate step.
 

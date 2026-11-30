@@ -18,7 +18,7 @@ from abevalflow.gates.base import GateMode
 from abevalflow.mcp.checks import conformance_eval_checks as conformance_probe
 from abevalflow.mcp.gates import CONFORMANCE_EVAL_CHECKS, ConformanceEvalGate, run_conformance_eval
 from abevalflow.mcp.helpers import write_check_result
-from abevalflow.mcp.mcp_client import MCPClient, RpcResponse, _parse_sse_messages, _select_response
+from abevalflow.mcp.mcp_client import MCPClient, MCPConnectionError, RpcResponse, _parse_sse_messages, _select_response
 from abevalflow.mcp.types import STATUS_FAIL, STATUS_NOT_EVALUATED, STATUS_PASS, CheckOutcome
 from abevalflow.schemas import GatePolicy
 from scripts.mcp.probes import conformance_eval_compass_probe as compass_fetch
@@ -432,10 +432,16 @@ def test_rate_limiting_not_evaluated_without_throttle():
     assert conformance_probe.check_rate_limiting(Burst(), burst=5).status == STATUS_NOT_EVALUATED
 
 
-def test_deferred_checks_are_not_evaluated():
-    # Behavioral checks deferred to behavioral evaluation (can't be verified black-box in conformance eval).
-    assert conformance_probe.check_response_size_limit(None).status == STATUS_NOT_EVALUATED
-    assert conformance_probe.check_mandatory_timeouts(None).status == STATUS_NOT_EVALUATED
+def test_unreachable_probe_reports_not_evaluated_for_registered_checks(monkeypatch):
+    monkeypatch.setattr(
+        MCPClient,
+        "initialize",
+        Mock(side_effect=MCPConnectionError("Server unreachable")),
+    )
+
+    outcomes = conformance_probe.probe_all("http://mcp.example.invalid/mcp")
+    assert [outcome.check for outcome in outcomes] == list(CONFORMANCE_EVAL_CHECKS)
+    assert all(outcome.status == STATUS_NOT_EVALUATED for outcome in outcomes)
 
 
 # ---------------------------------------------------------------------------
@@ -571,7 +577,7 @@ def test_gate_pass_fail_not_evaluated(tmp_path):
     assert results["http-support"].passed is True
     assert results["protocol-compliance"].passed is False  # fail in block mode
     assert results["openapi-conformance"].passed is True  # not_evaluated never penalized
-    assert results["mandatory-timeouts"].details["status"] == STATUS_NOT_EVALUATED  # missing file
+    assert results["schema-conformance"].details["status"] == STATUS_NOT_EVALUATED  # missing file
 
 
 def test_corrupt_result_file_blocks_only_in_block_mode(tmp_path):

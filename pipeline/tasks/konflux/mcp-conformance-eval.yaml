@@ -10,7 +10,7 @@ spec:
     MCP conformance evaluation - deterministic contract/conformance (ADR Approach 4).
     Black-box, no LLM. Probes the deployed, running MCP server over Streamable
     HTTP for protocol/schema/HTTP conformance and operational limits.
-    Runs eight direct checks using the three-state model
+    Runs six direct checks using the three-state model
     (pass / fail / not_evaluated): an unreachable server or a check that cannot
     produce a meaningful signal is reported not_evaluated, never failed.
     Runs as a Job on the target cluster so it can reach the MCP server via

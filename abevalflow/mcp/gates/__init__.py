@@ -59,8 +59,6 @@ LIVE_CHECKS: tuple[str, ...] = (
     "schema-conformance",
     "tool-annotations",
     "rate-limiting",
-    "response-size-limit",
-    "mandatory-timeouts",
     "openapi-conformance",
 )
 

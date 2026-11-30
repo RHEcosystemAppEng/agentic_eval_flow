@@ -347,24 +347,6 @@ def check_rate_limiting(client: MCPClient, *, burst: int = 20) -> CheckOutcome:
     )
 
 
-def check_response_size_limit(client: MCPClient) -> CheckOutcome:
-    """Response-size capping is not determinable black-box without a large-output tool + declared cap."""
-    return CheckOutcome(
-        "response-size-limit",
-        STATUS_NOT_EVALUATED,
-        "Requires a tool designed to elicit large output and a declared size cap; not determinable black-box.",
-    )
-
-
-def check_mandatory_timeouts(client: MCPClient) -> CheckOutcome:
-    """Server-side timeout enforcement is not observable black-box without a hanging tool."""
-    return CheckOutcome(
-        "mandatory-timeouts",
-        STATUS_NOT_EVALUATED,
-        "Server-side timeout enforcement is not observable black-box without a tool that intentionally hangs.",
-    )
-
-
 # Well-known locations to probe for an OpenAPI contract, relative to the server root.
 _OPENAPI_WELL_KNOWN = (
     "/openapi.json",
@@ -535,8 +517,6 @@ def probe_all(server_url: str, *, timeout: float = 30.0, openapi_url: str | None
         "schema-conformance",
         "tool-annotations",
         "rate-limiting",
-        "response-size-limit",
-        "mandatory-timeouts",
         "openapi-conformance",
     ]
     with MCPClient(server_url, timeout=timeout) as client:
@@ -579,7 +559,5 @@ def probe_all(server_url: str, *, timeout: float = 30.0, openapi_url: str | None
             check_schema_conformance(client, tools_resp),
             check_tool_annotations(client, tools_resp),
             check_rate_limiting(client),
-            check_response_size_limit(client),
-            check_mandatory_timeouts(client),
             check_openapi_conformance(client, tools_resp, openapi_url=openapi_url),
         ]

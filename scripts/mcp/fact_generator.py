@@ -45,8 +45,6 @@ PHASE_CHECK_NAMES: dict[str, dict[str, str]] = {
         "schema-conformance": "Schema Conformance",
         "tool-annotations": "Tool Annotations",
         "rate-limiting": "Rate Limiting",
-        "response-size-limit": "Response Size Limit",
-        "mandatory-timeouts": "Mandatory Timeouts",
         "openapi-conformance": "OpenAPI Conformance",
         "tool-name-rules": "Tool-Name Rules",
         "oauth-catalog-match": "OAuth Matches Catalog",
@@ -270,8 +268,6 @@ PHASE2_FACT_MAP: dict[str, str] = {
     "schema-conformance": "abevalflow:default/mcp_schema_conformance",
     "tool-annotations": "abevalflow:default/mcp_tool_annotations",
     "rate-limiting": "abevalflow:default/mcp_rate_limiting",
-    "response-size-limit": "abevalflow:default/mcp_response_size_limit",
-    "mandatory-timeouts": "abevalflow:default/mcp_mandatory_timeouts",
     "openapi-conformance": "abevalflow:default/mcp_openapi_conformance",
 }
 

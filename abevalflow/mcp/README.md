@@ -26,7 +26,7 @@ no network calls. Testable with JSON fixtures.
 
 | File | Evaluation Type | What it does |
 |------|-----------------|-------------|
-| `conformance_eval_checks.py` | Conformance | 8 `check_*` functions + `probe_all()` — conformance checks against a running MCP server |
+| `conformance_eval_checks.py` | Conformance | 6 `check_*` functions + `probe_all()` — conformance checks against a running MCP server |
 | `conformance_eval_compass_checks.py` | Legacy utility | Maps historical Compass facts/results; not part of the Phase 2 batch |
 
 ### Root modules
@@ -67,7 +67,7 @@ Conformance Evaluation (live — against the running MCP server)
 └─────────────────────────────────────────────────────────────────┘
 ```
 
-Phase 2 evaluates the eight direct checks in `LIVE_CHECKS`. Tool-name rules
+Phase 2 evaluates the six direct checks in `LIVE_CHECKS`. Tool-name rules
 and OAuth catalog matching are not fetched from Compass or included in the
 Phase 2 report. The existing standalone mapping helpers remain available.
 
