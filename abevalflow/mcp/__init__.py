@@ -13,8 +13,8 @@ Layout (organized by role and evaluation type):
 - ``gates/``      - all pass/fail gates (static + conformance evaluation)
 - ``checks/``     - conformance check functions + Compass mapping
 
-The CLI entry points that invoke this logic and handle I/O (shell out to
-scanners, create an MCP client, read/write files) live in ``scripts/mcp/``.
+The Konflux static and conformance Tasks run the scanners and probes and
+write the phase summaries.
 
 Static and conformance evaluations are implemented here; behavioral evaluation
 (mcpchecker) is out of scope for now.

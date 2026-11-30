@@ -5,8 +5,7 @@ Unlike the static evaluation security gates (one class per gate, reusing
 checks that differ only by name and by a three-state status, so a single data-driven
 gate is used instead of a subclass per check.
 
-Each check result file (written by scripts/mcp/probes/conformance_eval_probe.py or
-conformance_eval_compass_probe.py) has the shape::
+Each check result file has the shape::
 
     {"check": ..., "status": "pass"|"fail"|"not_evaluated", "source": ...,
      "reason": ..., "findings": [ ... ]}

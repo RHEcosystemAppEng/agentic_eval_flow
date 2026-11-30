@@ -1,7 +1,6 @@
 """Static evaluation secrets-management gate.
 
-Reads secrets-scan.json produced by scripts/mcp/run_secrets_scan.py (a normalized
-gitleaks run) and converts it into a standardized GateResult. Fails in block
+Reads secrets-scan.json from the static gitleaks scanner and converts it into a standardized GateResult. Fails in block
 mode when any HIGH/CRITICAL hardcoded-credential finding is present.
 
 ADR static evaluation: "Secrets management - static scan of the artifact for

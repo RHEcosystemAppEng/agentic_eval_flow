@@ -10,18 +10,18 @@ from __future__ import annotations
 
 import json
 import os
+from unittest.mock import Mock
 
 import pytest
 
 from abevalflow.gates.base import GateMode
 from abevalflow.mcp.checks import conformance_eval_checks as conformance_probe
+from abevalflow.mcp.checks.conformance_eval_compass_checks import map_facts, map_results
 from abevalflow.mcp.gates import CONFORMANCE_EVAL_CHECKS, ConformanceEvalGate, run_conformance_eval
 from abevalflow.mcp.helpers import write_check_result
-from abevalflow.mcp.mcp_client import RpcResponse, _parse_sse_messages, _select_response
+from abevalflow.mcp.mcp_client import MCPClient, MCPConnectionError, RpcResponse, _parse_sse_messages, _select_response
 from abevalflow.mcp.types import STATUS_FAIL, STATUS_NOT_EVALUATED, STATUS_PASS, CheckOutcome
 from abevalflow.schemas import GatePolicy
-from scripts.mcp.probes import conformance_eval_compass_probe as compass_fetch
-from scripts.mcp.runners import conformance_eval_gate as run_conformance_eval_gates
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -97,6 +97,26 @@ def test_select_response_matches_string_id_against_int_request():
         {"jsonrpc": "2.0", "id": "2", "result": {"tools": []}},
     ]
     assert _select_response(messages, 2) == {"jsonrpc": "2.0", "id": "2", "result": {"tools": []}}
+
+
+def test_post_raw_string_does_not_read_id_as_mapping():
+    client = MCPClient.__new__(MCPClient)
+    client.endpoint_url = "http://mcp.test/mcp"
+    client.protocol_version = "2025-06-18"
+    client.negotiated_version = None
+    client.session_id = None
+    client._client = Mock()
+    response = Mock()
+    response.status_code = 200
+    response.headers = {"content-type": "application/json"}
+    response.text = '{"jsonrpc":"2.0","id":7,"result":{}}'
+    client._client.post.return_value = response
+
+    raw_body = '{"jsonrpc":"2.0","id":7,"method":"tools/list"}'
+    result = client.post(raw_body, raw=True)
+
+    assert result.message == {"jsonrpc": "2.0", "id": 7, "result": {}}
+    assert client._client.post.call_args.kwargs["content"] == raw_body
 
 
 def test_list_all_tools_follows_pagination():
@@ -411,10 +431,16 @@ def test_rate_limiting_not_evaluated_without_throttle():
     assert conformance_probe.check_rate_limiting(Burst(), burst=5).status == STATUS_NOT_EVALUATED
 
 
-def test_deferred_checks_are_not_evaluated():
-    # Behavioral checks deferred to behavioral evaluation (can't be verified black-box in conformance eval).
-    assert conformance_probe.check_response_size_limit(None).status == STATUS_NOT_EVALUATED
-    assert conformance_probe.check_mandatory_timeouts(None).status == STATUS_NOT_EVALUATED
+def test_unreachable_probe_reports_not_evaluated_for_registered_checks(monkeypatch):
+    monkeypatch.setattr(
+        MCPClient,
+        "initialize",
+        Mock(side_effect=MCPConnectionError("Server unreachable")),
+    )
+
+    outcomes = conformance_probe.probe_all("http://mcp.example.invalid/mcp")
+    assert [outcome.check for outcome in outcomes] == list(CONFORMANCE_EVAL_CHECKS)
+    assert all(outcome.status == STATUS_NOT_EVALUATED for outcome in outcomes)
 
 
 # ---------------------------------------------------------------------------
@@ -431,7 +457,7 @@ def test_map_facts_pass():
             "scopeMatch": {"allScopesMatch": True},
         },
     }
-    by_check = {o.check: o for o in compass_fetch.map_facts(facts)}
+    by_check = {o.check: o for o in map_facts(facts)}
     assert set(by_check) == {"tool-name-rules", "oauth-catalog-match"}
     assert by_check["tool-name-rules"].status == STATUS_PASS
     assert by_check["oauth-catalog-match"].status == STATUS_PASS
@@ -440,7 +466,7 @@ def test_map_facts_pass():
 
 def test_map_facts_fail_and_missing():
     facts = {"mcp:default/tools": {"allToolNamesValid": False}}
-    by_check = {o.check: o for o in compass_fetch.map_facts(facts)}
+    by_check = {o.check: o for o in map_facts(facts)}
     assert by_check["tool-name-rules"].status == STATUS_FAIL
     assert by_check["oauth-catalog-match"].status == STATUS_NOT_EVALUATED  # no OAuth facts
 
@@ -449,7 +475,7 @@ def test_map_facts_oauth_partial_is_not_evaluated():
     # Only one OAuth subfield present -> cannot assert the conjunction -> not_evaluated,
     # never a fail (a partially-reported entity must not be blocked).
     facts = {"mcp:default/security": {"oauth": {"enforced": True}}}
-    out = {o.check: o for o in compass_fetch.map_facts(facts)}["oauth-catalog-match"]
+    out = {o.check: o for o in map_facts(facts)}["oauth-catalog-match"]
     assert out.status == STATUS_NOT_EVALUATED
     assert out.findings == []
 
@@ -463,7 +489,7 @@ def test_map_facts_oauth_explicit_false_fails_only_for_false():
             # scopeMatch absent
         }
     }
-    out = {o.check: o for o in compass_fetch.map_facts(facts)}["oauth-catalog-match"]
+    out = {o.check: o for o in map_facts(facts)}["oauth-catalog-match"]
     assert out.status == STATUS_FAIL
     assert {f["rule_id"] for f in out.findings} == {"oauth-server-match"}
 
@@ -474,8 +500,6 @@ def test_map_facts_oauth_explicit_false_fails_only_for_false():
 
 
 def test_map_results_pass_and_fail():
-    from abevalflow.mcp.checks.conformance_eval_compass_checks import map_results
-
     results = [
         {"checkId": "mcp-tool-schema-check", "state": "passed", "details": {"notes": {"data": "All names valid"}}},
         {"checkId": "mcp-oauth-scope-match", "state": "failed", "details": {"notes": {"data": "Scope mismatch"}}},
@@ -487,8 +511,6 @@ def test_map_results_pass_and_fail():
 
 
 def test_map_results_missing_check_is_not_evaluated():
-    from abevalflow.mcp.checks.conformance_eval_compass_checks import map_results
-
     # Empty results — entity not registered yet
     by_check = {o.check: o for o in map_results([])}
     assert by_check["tool-name-rules"].status == STATUS_NOT_EVALUATED
@@ -496,8 +518,6 @@ def test_map_results_missing_check_is_not_evaluated():
 
 
 def test_map_results_error_state_is_not_evaluated():
-    from abevalflow.mcp.checks.conformance_eval_compass_checks import map_results
-
     results = [
         {"checkId": "mcp-tool-schema-check", "state": "ERROR", "details": {}},
     ]
@@ -505,31 +525,8 @@ def test_map_results_error_state_is_not_evaluated():
     assert by_check["tool-name-rules"].status == STATUS_NOT_EVALUATED
 
 
-def test_missing_facts_file_degrades_to_not_evaluated(monkeypatch, tmp_path):
-    monkeypatch.setattr(
-        "sys.argv",
-        ["compass_fetch", "--facts-file", str(tmp_path / "nope.json"), "--reports-dir", str(tmp_path)],
-    )
-    assert compass_fetch.main() == 0
-    for check in ("tool-name-rules", "oauth-catalog-match"):
-        data = json.loads((tmp_path / f"{check}-check.json").read_text())
-        assert data["status"] == STATUS_NOT_EVALUATED
-
-
-def test_malformed_facts_file_degrades_to_not_evaluated(monkeypatch, tmp_path):
-    bad = tmp_path / "bad.json"
-    bad.write_text("{ not valid json ")
-    monkeypatch.setattr(
-        "sys.argv",
-        ["compass_fetch", "--facts-file", str(bad), "--reports-dir", str(tmp_path)],
-    )
-    assert compass_fetch.main() == 0
-    data = json.loads((tmp_path / "tool-name-rules-check.json").read_text())
-    assert data["status"] == STATUS_NOT_EVALUATED
-
-
 # ---------------------------------------------------------------------------
-# Gates + runner (three-state)
+# Gates (three-state)
 # ---------------------------------------------------------------------------
 
 
@@ -550,7 +547,7 @@ def test_gate_pass_fail_not_evaluated(tmp_path):
     assert results["http-support"].passed is True
     assert results["protocol-compliance"].passed is False  # fail in block mode
     assert results["openapi-conformance"].passed is True  # not_evaluated never penalized
-    assert results["mandatory-timeouts"].details["status"] == STATUS_NOT_EVALUATED  # missing file
+    assert results["schema-conformance"].details["status"] == STATUS_NOT_EVALUATED  # missing file
 
 
 def test_corrupt_result_file_blocks_only_in_block_mode(tmp_path):
@@ -569,48 +566,6 @@ def test_fail_without_findings_scores_zero(tmp_path):
     res = ConformanceEvalGate("http-support").evaluate(tmp_path, GatePolicy(default_mode=GateMode.BLOCK))
     assert res.passed is False
     assert res.score == 0.0
-
-
-def test_not_evaluated_does_not_fail_runner(tmp_path, monkeypatch):
-    _write(tmp_path, "http-support", STATUS_PASS)
-    for check in CONFORMANCE_EVAL_CHECKS:
-        if check != "http-support":
-            _write(tmp_path, check, STATUS_NOT_EVALUATED)
-    monkeypatch.setattr(
-        "sys.argv",
-        [
-            "run_conformance_eval_gates",
-            "--results-dir",
-            str(tmp_path),
-            "--reports-dir",
-            str(tmp_path),
-            "--mode",
-            "block",
-        ],
-    )
-    assert run_conformance_eval_gates.main() == 0
-    summary = json.loads((tmp_path / "conformance-eval-summary.json").read_text())
-    assert summary["passed"] is True
-    assert summary["counts"]["not_evaluated"] == len(CONFORMANCE_EVAL_CHECKS) - 1
-
-
-def test_real_fail_exits_nonzero_in_block(tmp_path, monkeypatch):
-    for check in CONFORMANCE_EVAL_CHECKS:
-        _write(tmp_path, check, STATUS_PASS)
-    _write(tmp_path, "protocol-compliance", STATUS_FAIL, [{"severity": "high", "message": "m", "rule_id": "r"}])
-    monkeypatch.setattr(
-        "sys.argv",
-        [
-            "run_conformance_eval_gates",
-            "--results-dir",
-            str(tmp_path),
-            "--reports-dir",
-            str(tmp_path),
-            "--mode",
-            "block",
-        ],
-    )
-    assert run_conformance_eval_gates.main() == 1
 
 
 # ---------------------------------------------------------------------------
