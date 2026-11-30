@@ -1,1 +1,1 @@
-"""Gate evaluation runners — thin CLIs that invoke gate logic from abevalflow.mcp.gates."""
+"""Entry points for the MCP behavioral summary and Compass fact generator."""

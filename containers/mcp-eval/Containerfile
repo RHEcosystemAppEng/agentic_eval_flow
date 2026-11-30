@@ -1,17 +1,7 @@
 # MCP server evaluation image for ABEvalFlow.
 #
-# Single image for the full MCP evaluation pipeline: static analysis,
-# deterministic conformance testing, and behavioral evaluation (mcpchecker).
-#
-# Bakes:
-#   - the MCP eval code and its full import closure (abevalflow.mcp / gates /
-#     schemas / observability, and scripts.mcp) importable via PYTHONPATH=/opt
-#   - the scanners/probes it shells out to: gitleaks, semgrep, licensee
-#   - the minimal Python deps the code imports: pydantic, pyyaml, httpx
-#   - mcpchecker binary + Node.js (copied from mcpchecker-runner)
-#   - default behavioral task suite (suites/mcp/default)
-#   - mcpchecker result aggregation script
-#   - envsubst for runtime MCP_URL injection
+# Runtime for MCP behavioral evaluation, report aggregation, and Compass publishing.
+# Konflux packages the static and conformance phase runners in its MCP image.
 #
 # Build from repo root (COPY needs repo-root context):
 #   podman build -t quay.io/ecosystem-appeng/abevalflow-mcp-eval:0.1 \
@@ -23,9 +13,6 @@ FROM quay.io/ecosystem-appeng/mcpchecker-runner:latest AS mcpchecker-runner
 # ── Stage 2: Runtime image ──
 FROM registry.access.redhat.com/ubi9/python-312:latest
 
-ARG GITLEAKS_VERSION=8.30.0
-ARG SEMGREP_VERSION=1.179.0
-ARG LICENSEE_VERSION=9.18.0
 ARG PYDANTIC_VERSION=2.13
 ARG PYYAML_VERSION=6.0
 ARG HTTPX_VERSION=0.28
@@ -55,8 +42,7 @@ COPY suites/mcp/default              /opt/suites/mcp/default
 # JSON Schemas for summary and fact file validation
 COPY schemas /opt/schemas
 
-# Kubernetes Job templates for conformance, behavioral evaluation, and Compass publishing
-COPY templates/mcp-conformance-eval-job.yaml  /opt/templates/mcp-conformance-eval-job.yaml
+# Kubernetes Job templates for behavioral evaluation and Compass publishing
 COPY templates/mcp-behavioral-eval-job.yaml   /opt/templates/mcp-behavioral-eval-job.yaml
 COPY templates/mcp-compass-publish-job.yaml   /opt/templates/mcp-compass-publish-job.yaml
 
@@ -64,21 +50,12 @@ ENV PYTHONPATH=/opt
 
 # Node.js (mcpchecker MCP protocol support), envsubst (runtime config injection),
 # Python deps.
-# licensee's native dep (rugged -> libgit2) needs a build toolchain to compile;
-# install it, build the gem, then drop the toolchain to keep the image lean.
-# Install semgrep first (it has strict deps including jsonschema~=4.25.1), then other packages.
 RUN dnf install -y nodejs npm gettext --nodocs \
- && curl -LsSf \
-      "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz" \
-      | tar -xz -C /usr/local/bin gitleaks \
- && pip install --no-cache-dir "semgrep==${SEMGREP_VERSION}" \
  && pip install --no-cache-dir \
       "pydantic>=${PYDANTIC_VERSION}" \
       "pyyaml>=${PYYAML_VERSION}" \
       "httpx>=${HTTPX_VERSION}" \
- && dnf install -y ruby ruby-devel gcc gcc-c++ make cmake pkgconf-pkg-config openssl-devel \
- && gem install licensee -v "${LICENSEE_VERSION}" \
- && dnf remove -y ruby-devel gcc gcc-c++ make cmake pkgconf-pkg-config openssl-devel \
+      "jsonschema~=4.25.1" \
  && dnf clean all
 
 USER 1001

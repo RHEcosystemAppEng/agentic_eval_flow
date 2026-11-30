@@ -25,8 +25,7 @@ Two consumption modes:
   (passed/failed) directly to check outcomes. Used when the pipeline fetches
   results from ``GET /api/soundcheck/results``.
 
-The CLI entry point that reads facts from a file or fetches live results from
-the SoundCheck API lives in ``scripts/mcp/probes/conformance_eval_compass_probe.py``.
+The Konflux conformance Task supplies the raw facts or SoundCheck results.
 """
 
 from __future__ import annotations

@@ -1,16 +1,16 @@
 # `abevalflow/mcp/` — MCP evaluation pipeline logic
 
-All evaluation logic for the MCP-server evaluation pipeline (ADR Approach 4:
-static, conformance, and behavioral evaluations). This package **reads** result
-JSON, applies policy, and **decides** pass/fail. No shell-outs to external tools,
-no network calls. Testable with JSON fixtures.
+This package provides MCP checks, the protocol client, and gates for static and
+conformance evaluation. Konflux owns the [static](https://github.com/RHEcosystemAppEng/konflux-ai5-evaluation/tree/main/task/mcp-static-eval)
+and [conformance](https://github.com/RHEcosystemAppEng/konflux-ai5-evaluation/tree/main/task/mcp-conformance-eval)
+Tasks that call the library.
 
 ## Structure (organized by role and evaluation type)
 
 | Directory | Role | What it does |
 |-----------|------|-------------|
 | `gates/` | **Decide** pass/fail | Read result JSON, count findings, apply policy, produce `GateResult`. One gate per check type. |
-| `checks/` | **Define** check logic | The conformance check functions (what to probe, how to evaluate) and Compass fact/result mapping. Called by the probe runners in `scripts/mcp/probes/`. |
+| `checks/` | **Define** check logic | The conformance check functions (what to probe, how to evaluate) and Compass fact/result mapping. |
 
 ### `gates/` — all pass/fail gates
 
@@ -22,12 +22,12 @@ no network calls. Testable with JSON fixtures.
 | `conformance_eval_gate.py` | Conformance | `ConformanceEvalGate` — reads any `<check>-check.json`, maps three-state to `GateResult` |
 | `__init__.py` | All | Orchestrators: `run_static_eval()`, `run_conformance_eval()`, gate lists |
 
-### `checks/` — conformance probes and legacy Compass mapping
+### `checks/` — conformance probes and Compass mapping
 
 | File | Evaluation Type | What it does |
 |------|-----------------|-------------|
 | `conformance_eval_checks.py` | Conformance | 6 `check_*` functions + `probe_all()` — conformance checks against a running MCP server |
-| `conformance_eval_compass_checks.py` | Legacy utility | Maps historical Compass facts/results; not part of the Phase 2 batch |
+| `conformance_eval_compass_checks.py` | Compass | Maps Compass facts or check results to `CheckOutcome` values |
 
 ### Root modules
 
@@ -37,49 +37,19 @@ no network calls. Testable with JSON fixtures.
 | `helpers.py` | `make_finding()`, `normalize_severity()`, `write_check_result()` |
 | `mcp_client.py` | `MCPClient` — JSON-RPC 2.0 over Streamable HTTP, purpose-built for conformance probing |
 
-## Data flow
+## Phase inputs and results
 
-```
-Static Evaluation (build-time — no running server)
-┌─────────────────────────────────────────────────────────────────┐
-│ scripts/mcp/scanners/                                           │
-│   static_eval_secrets_scan       ──→ secrets-scan.json          │
-│   static_eval_no_user_code_scan  ──→ no-user-code-scan.json     │
-│   static_eval_license_scan       ──→ license-scan.json          │
-└──────────────────────────────────┬──────────────────────────────┘
-                                   │ JSON on disk
-┌──────────────────────────────────▼──────────────────────────────┐
-│ abevalflow/mcp/gates/                                           │
-│   SecretsGate           ──→ GateResult (pass/fail)              │
-│   NoUserCodeGate        ──→ GateResult (pass/fail)              │
-│   LicenseGate           ──→ GateResult (pass/fail)              │
-└─────────────────────────────────────────────────────────────────┘
+The Konflux static scanners write `secrets-scan.json`, `no-user-code-scan.json`,
+and `license-scan.json`. The static gates evaluate those findings.
 
-Conformance Evaluation (live — against the running MCP server)
-┌─────────────────────────────────────────────────────────────────┐
-│ scripts/mcp/probes/                                             │
-│   conformance_eval_probe   ──→ <check>-check.json (per check)  │
-└──────────────────────────────────┬──────────────────────────────┘
-                                   │ JSON on disk
-┌──────────────────────────────────▼──────────────────────────────┐
-│ abevalflow/mcp/gates/                                           │
-│   ConformanceEvalGate (×N)  ──→ GateResult (pass/fail/not_eval) │
-└─────────────────────────────────────────────────────────────────┘
-```
-
-Phase 2 evaluates the six direct checks in `LIVE_CHECKS`. Tool-name rules
-and OAuth catalog matching are not fetched from Compass or included in the
-Phase 2 report. The existing standalone mapping helpers remain available.
-
-## Relationship to `scripts/mcp/`
-
-This package contains the **what** (evaluation logic — reads JSON, decides).
-`scripts/mcp/` contains the **how** (CLI entry points — runs tools, writes JSON).
-The contract between them is JSON files on disk.
+The Konflux conformance probe calls `probe_all()` and writes a result file for
+each check. The conformance gates read the six direct checks in `LIVE_CHECKS`.
+A separate Konflux probe uses the Compass mapping helpers for tool-name rules
+and OAuth catalog matching.
 
 ## Three-state model (Conformance Evaluation)
 
-Every conformance evaluation check produces one of three states:
+The library gate evaluates three check states:
 
 | State | Meaning | Effect on verdict | Effect on grade |
 |---|---|---|---|

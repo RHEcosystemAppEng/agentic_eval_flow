@@ -4,9 +4,7 @@ Each check takes a ``MCPClient`` (and/or the ``tools/list`` response) and return
 a ``CheckOutcome`` carrying a three-state result (pass / fail / not_evaluated).
 ``probe_all`` orchestrates every check against a running server.
 
-These are pure evaluation logic: the client handles I/O, and the checks analyze
-responses and return verdicts. The CLI entry point that creates the client and
-writes results to disk lives in ``scripts/mcp/probes/conformance_eval_probe.py``.
+The Konflux conformance probe writes the returned outcomes to disk.
 """
 
 from __future__ import annotations

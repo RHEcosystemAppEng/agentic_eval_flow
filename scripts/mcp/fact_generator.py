@@ -191,7 +191,7 @@ def load_phase_summary(path: Path, *, validate: bool = True) -> McpPhaseResult:
                 check_id,
                 PHASE_SOURCE_DEFAULTS.get(phase_name, DEFAULT_SOURCE),
             )
-        
+
         checks.append(
             McpCheckResult(
                 check_id=check_id,
