@@ -1,0 +1,90 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+inheritance: true
+
+reviews:
+  profile: "chill"
+  auto_approvals:
+    enabled: false
+  high_level_summary: true
+  high_level_summary_in_walkthrough: true
+  poem: false
+
+  # Soft/off pre-merge checks: warn on thin PR descriptions (template exists);
+  # do not enforce title, docstrings, or linked-issue assessment.
+  pre_merge_checks:
+    description:
+      mode: "warning"
+    title:
+      mode: "off"
+    docstrings:
+      mode: "off"
+    issue_assessment:
+      mode: "off"
+
+  auto_review:
+    enabled: true
+    drafts: false
+    # 0 disables pause so every push keeps getting reviewed.
+    auto_pause_after_reviewed_commits: 0
+    ignore_title_keywords:
+      - "wip:"
+      - "[WIP]"
+    labels:
+      - "!hold"
+    # Exact GitHub logins. This repo's Mintmaker author is
+    # red-hat-konflux-kflux-prd-rh02[bot] (Docs/konflux_mintmaker_renovate.md).
+    # Those PRs are CVE-only and should still be reviewed, so that login is
+    # intentionally not listed here. redhat-konflux[bot] would not match it.
+    ignore_usernames:
+      - "dependabot[bot]"
+      - "renovate[bot]"
+
+  # Re-include lockfiles so uv.lock stays in review. It pins `uv sync --frozen`
+  # (config/migrations/migration-job.yaml) and local `uv run` installs.
+  # `**/*.lock` is the exact default exclusion without `!`, so it only lifts
+  # that default and does not turn this list into an allowlist:
+  # https://docs.coderabbit.ai/pr-reviews/which-files
+  # Then drop lockfiles this repo does not use. Images, archives, and bytecode
+  # below are mostly already default-ignored; the extras cover wheels and
+  # __pycache__ contents that are not *.pyc.
+  path_filters:
+    - "**/*.lock"
+    - "!**/poetry.lock"
+    - "!**/Pipfile.lock"
+    - "!**/package-lock.json"
+    - "!**/yarn.lock"
+    - "!**/*.pyc"
+    - "!**/__pycache__/**"
+    - "!**/*.svg"
+    - "!**/*.png"
+    - "!**/*.jpg"
+    - "!**/*.whl"
+    - "!**/*.gz"
+
+  # Repo-specific review rules. These steer comments; they do not hide files.
+  path_instructions:
+    - path: "{pyproject.toml,uv.lock}"
+      instructions: |
+        Keep pyproject.toml and uv.lock in sync. Flag a change to one without the other.
+        Do not request routine version bumps. renovate.json allows CVE/OSV updates only
+        (Docs/konflux_mintmaker_renovate.md).
+        GitHub Actions installs with `pip install -e ".[dev]"`. The migration job runs
+        `uv sync --frozen` (config/migrations/migration-job.yaml), so a lockfile that
+        does not match pyproject.toml breaks migrations even when Actions is green.
+    - path: "{**/Containerfile,.tekton/**}"
+      instructions: |
+        Flag a move to a floating tag such as `:latest`, a base-image or digest change,
+        or an `AEH_SHA` / Tekton task-ref change that is not tied to a CVE or an
+        intentional pin move. Do not suggest drive-by base-image or catalog bumps.
+        Konflux builds containers/agent-eval-harness/Containerfile from
+        .tekton/agent-eval-harness-*.yaml.
+    - path: "**/*secret*"
+      instructions: |
+        These are templates. Flag any value that is not an obvious placeholder
+        (CHANGE_ME, empty, or a documented dummy). Do not ask to commit real tokens,
+        passwords, or connection strings.
+    - path: "{submissions,examples}/**/{metadata.yaml,SKILL.md,eval.yaml,eval-*.yaml,mcp-config.yaml,agent-config.yaml}"
+      instructions: |
+        Check metadata.yaml eval_engine and the required files for that engine against
+        Docs/submission-formats.md (harbor, ase, mcpchecker, a2a). Flag a skill or task
+        that drops a required file or declares a different engine than its layout.
