@@ -72,6 +72,22 @@ index cdffb8b..b10dd23 100644
                      verdict=_check_verdict_policy(
                          j.get("verdict"), f"Judge '{j.get('name', '')}': 'verdict'",
                          default=""),
+diff --git a/agent_eval/events.py b/agent_eval/events.py
+index cfd1372..2940192 100644
+--- a/agent_eval/events.py
++++ b/agent_eval/events.py
+@@ -1060,6 +1060,11 @@ def _format_tool_input(name, tool_input):
+     if name == "Skill":
+         return tool_input.get("skill", "?")
+ 
++    if name.startswith("mcp__") and tool_input:
++        # The judge needs every argument to audit calls such as pagination.
++        args = json.dumps(tool_input, ensure_ascii=False, separators=(", ", ": "))
++        return args if len(args) <= 4096 else args[:4096] + " … [truncated]"
++
+     # Fallback: show first key-value pair
+     for k, v in tool_input.items():
+         v_str = str(v)
 diff --git a/agent_eval/harbor/run.py b/agent_eval/harbor/run.py
 index a5d90f2..39d7059 100644
 --- a/agent_eval/harbor/run.py
@@ -595,7 +611,7 @@ index 623a141..734978e 100644
      with pytest.raises(ValueError, match="cannot express the fractional"):
          _config(tmp_path, "  - {name: j, feedback_type: int, score_range: [0, 2.5], "
 diff --git a/tests/test_events.py b/tests/test_events.py
-index e08beeb..70a3cec 100644
+index e08beeb..b05c3a8 100644
 --- a/tests/test_events.py
 +++ b/tests/test_events.py
 @@ -575,6 +575,40 @@ class TestLoadCaseRecord:
@@ -639,6 +655,21 @@ index e08beeb..70a3cec 100644
  
  # ---------------------------------------------------------------------------
  # T010: {{ conversation }} rendering
+@@ -1141,3 +1175,14 @@ class TestCursorStreamEvents:
+             },
+         }]
+         assert extract_read_calls(events)[0]["file_path"] == "./README.md"
++
++
++
++def test_judge_tool_trace_keeps_mcp_pagination_arguments():
++    from agent_eval.events import extract_tool_trace
++
++    events = [{"type": "assistant", "tools": [
++        {"name": "mcp__lightspeed-mcp__inventory__list_hosts",
++         "input": {"per_page": 10, "page": 2}},
++    ]}]
++    assert 'inventory__list_hosts: {"per_page": 10, "page": 2}' in extract_tool_trace(events)
 diff --git a/tests/test_harbor_task_generation.py b/tests/test_harbor_task_generation.py
 index 0f325e5..f34f549 100644
 --- a/tests/test_harbor_task_generation.py
