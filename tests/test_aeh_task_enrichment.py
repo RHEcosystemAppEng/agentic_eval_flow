@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+import tomllib
 from pathlib import Path
 
 import yaml
@@ -260,6 +262,32 @@ def test_enrich_patches_models_and_injects_weighted_reward(tmp_path: Path):
         "correctness": 1.0,
         "helpfulness": 1.0,
     }
+
+
+def test_enrich_forwards_rits_agent_effort_from_each_arm(tmp_path: Path):
+    for arm, effort in (("control", "low"), ("treatment", "medium")):
+        submission = tmp_path / arm
+        (submission / "cases" / "case-001").mkdir(parents=True)
+        config = submission / "eval.yaml"
+        config.write_text(
+            yaml.safe_dump(
+                {
+                    "runner": {"type": "claude-code", "effort": effort},
+                    "models": {"skill": f"anthropic/rits/test/{arm}", "judge": f"anthropic:/rits/test/{arm}"},
+                    "judges": [{"name": "accuracy", "prompt": "Grade the output.", "reasoning_effort": "high"}],
+                }
+            )
+        )
+        task = submission / "tasks" / "case-001"
+        _write_generated_task(task)
+        (task / "tests" / "eval.yaml").write_text(config.read_text())
+        enrich_harbor_tasks(task.parent, config_path=config)
+
+        verifier = yaml.safe_load((task / "tests" / "eval.yaml").read_text())
+        assert verifier["models"]["judge"] == f"anthropic:/rits/test/{arm}"
+        assert verifier["judges"][0]["reasoning_effort"] == "high"
+        task_env = tomllib.loads((task / "task.toml").read_text())["environment"]["env"]
+        assert json.loads(task_env["CLAUDE_CODE_EXTRA_BODY"]) == {"reasoning_effort": effort}
 
 
 def test_enrich_preserves_submission_reward_without_score_range(tmp_path: Path):

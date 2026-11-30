@@ -77,8 +77,9 @@ def test_tier2_orchestration_aggregates_real_report_contract(catalog, mode):
     assert submission.details["case_inputs"] == {"valid": True, "case_count": 1}
     assert next(s for s in result.steps if s.name == "evaluate").status == "completed"
     assert (config.output / "reports/report.md").is_file()
-    assert constructor.call_args.kwargs["model"] == "agent-model"
-    assert constructor.call_args.kwargs["judge_model"] == "judge-model"
+    # Resolve defaults separately in each arm, instead of copying treatment to control.
+    assert constructor.call_args.kwargs["model"] is None
+    assert constructor.call_args.kwargs["judge_model"] is None
     assert constructor.call_args.kwargs["environment"]["AGENT_EVAL_K8S_CREDENTIALS_SECRET"] == "llm-credentials"
 
 

@@ -60,8 +60,8 @@ class HarborRunner(BaseRunner):
     ) -> int:
         """Execute via harbor.run."""
 
-        if not self.model:
-            raise RunnerError("Harbor runner requires --model. Pass --model explicitly via CLI or pipeline parameter.")
+        if not self.model and not config.is_file():
+            raise RunnerError("Harbor runner requires an arm config with models.skill or an explicit --model.")
 
         runtime = self.aeh_runtime
         tasks_dir = tasks_dir or output / "tasks"
@@ -82,11 +82,11 @@ class HarborRunner(BaseRunner):
             str(Path(jobs_dir).resolve()),
             "--env",
             self.env_type,
-            "--model",
-            self.model,
             "--n-concurrent",
             str(self.n_concurrent),
         ]
+        if self.model:
+            cmd.extend(["--model", self.model])
         if self.image:
             cmd.extend(["--image", self.image])
         if self.judge_model and not tasks_prepared:

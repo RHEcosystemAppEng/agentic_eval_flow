@@ -42,6 +42,32 @@ case dataset. `runner.plugin_dirs` entries resolve relative to the submission
 directory and contain the relevant `SKILL.md` files. If `skill` is declared,
 it must match metadata's `name` so report paths agree across steps.
 
+Set the model and effort in each evaluation file. The v5.2 runner reads the
+control and treatment independently. The trial uses `runner.effort` for the
+agent. Each prompt judge can override its model with `model` and set its own
+`reasoning_effort`, including the treatment's final `pairwise` judge.
+
+```yaml
+runner:
+  type: claude-code
+  effort: medium
+models:
+  skill: anthropic/rits/deepseek-ai/DeepSeek-V4.1-Flash-1017
+  judge: anthropic:/rits/deepseek-ai/DeepSeek-V4.1-Flash-1017
+judges:
+  - name: accuracy
+    type: llm
+    reasoning_effort: medium
+    score_range: [0, 1]
+    prompt: "Grade the output against {{ annotations }}. Output: {{ outputs }}"
+```
+
+For Anthropic-compatible RITS models, v5.2 sends the effort to the gateway
+with both trial and judge requests. Prompt judges accept `low`, `medium`,
+`high` or `max` when supported by the selected model. Deterministic checks
+have no model or effort. Leave the pipeline's model overrides empty to use
+the arm settings. Advisory reviews use the separate review client.
+
 For pairwise evaluation, the treatment config must declare output paths and a
 pairwise LLM judge. When case annotations exist, its prompt must reference
 `{{ annotations }}` so comparisons use the documented ground truth. Declare

@@ -212,8 +212,8 @@ class Operations:
         model = config.model or (models if isinstance(models, str) else models.get("skill"))
         judge = config.judge_model or (models.get("judge") if isinstance(models, dict) else None)
         runner = HarborRunner(
-            model=model,
-            judge_model=judge,
+            model=config.model,
+            judge_model=config.judge_model,
             image=config.trial_image,
             environment=runner_environment(config, self.reports),
             timeout=config.command_timeout,

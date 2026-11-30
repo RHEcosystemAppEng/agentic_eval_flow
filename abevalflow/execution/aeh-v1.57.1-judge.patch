@@ -1,5 +1,5 @@
 diff --git a/agent_eval/config.py b/agent_eval/config.py
-index cdffb8b..2faa2f4 100644
+index cdffb8b..b10dd23 100644
 --- a/agent_eval/config.py
 +++ b/agent_eval/config.py
 @@ -647,8 +647,12 @@ class ExecutionConfig:
@@ -8,23 +8,31 @@ index cdffb8b..2faa2f4 100644
      steps: list = field(default_factory=list)
 +    # Wall-clock limit in seconds for the Harbor verifier, independent of agent solving time.
 +    verifier_timeout: Optional[int] = None
-
+ 
      def __post_init__(self):
 +        if self.verifier_timeout is not None and (type(self.verifier_timeout) is not int or self.verifier_timeout <= 0):
 +            raise ValueError("execution.verifier_timeout must be a positive integer in seconds")
          # Validate mode
          valid_modes = ["case", "batch"]
          if self.mode not in valid_modes:
-@@ -1813,6 +1817,8 @@ class JudgeConfig:
+@@ -1780,6 +1784,7 @@ class JudgeConfig:
+     # composed judges that declare none.
+     score_range: Optional[list] = None
+     model: str = ""  # Override model for this judge (pairwise, LLM)
++    reasoning_effort: Optional[str] = None  # RITS Anthropic-compatible prompt judge
+     # External code judge
+     module: str = ""
+     function: str = ""
+@@ -1813,6 +1818,8 @@ class JudgeConfig:
      # Verdict transport override for this judge (spec 015): "" inherits
      # `models.judge_verdict`; `auto` | `json_schema` | `tool` otherwise.
      verdict: str = ""
 +    # Completion budget for SDK-backed prompt judges. None keeps the SDK path default.
 +    max_tokens: Optional[int] = None
-
-
+ 
+ 
  @dataclass
-@@ -2181,6 +2187,7 @@ class EvalConfig:
+@@ -2181,6 +2188,7 @@ class EvalConfig:
              prompt=exec_raw.get("prompt", ""),
              arguments=exec_raw.get("arguments", ""),
              timeout=exec_raw.get("timeout"),
@@ -32,7 +40,7 @@ index cdffb8b..2faa2f4 100644
              max_budget_usd=exec_raw.get("max_budget_usd"),
              parallelism=exec_raw.get("parallelism"),
              env=exec_raw.get("env") or {},
-@@ -2491,6 +2498,14 @@ class EvalConfig:
+@@ -2491,6 +2499,22 @@ class EvalConfig:
                          f"{ex_mix!r}")
                  examples_val = JudgeExamplesConfig(
                      source=ex_source, count=ex_count, mix=list(ex_mix))
@@ -44,22 +52,76 @@ index cdffb8b..2faa2f4 100644
 +                if (jname == "pairwise" or builtin_val or j.get("check") or agent_val
 +                        or not any(j.get(key) for key in ("prompt", "prompt_file", "llm_rubric"))):
 +                    raise ValueError(f"Judge '{jname}': 'max_tokens' requires an SDK-backed prompt judge")
++            reasoning_effort = j.get("reasoning_effort")
++            if reasoning_effort is not None:
++                jname = j.get("name", "")
++                if reasoning_effort not in ("low", "medium", "high", "max"):
++                    raise ValueError(f"Judge '{jname}': reasoning_effort must be low, medium, high, or max")
++                if (builtin_val or j.get("check") or agent_val or j.get("module")
++                        or not any(j.get(key) for key in ("prompt", "prompt_file", "llm_rubric"))):
++                    raise ValueError(f"Judge '{jname}': reasoning_effort requires a prompt judge")
              config.judges.append(
                  JudgeConfig(
                      name=j.get("name", ""),
-@@ -2513,6 +2528,7 @@ class EvalConfig:
+@@ -2513,6 +2537,8 @@ class EvalConfig:
                      examples=examples_val,
                      agent=agent_val,
                      provider_options=j.get("provider_options") or {},
 +                    max_tokens=max_tokens,
++                    reasoning_effort=reasoning_effort,
                      verdict=_check_verdict_policy(
                          j.get("verdict"), f"Judge '{j.get('name', '')}': 'verdict'",
                          default=""),
+diff --git a/agent_eval/harbor/run.py b/agent_eval/harbor/run.py
+index a5d90f2..39d7059 100644
+--- a/agent_eval/harbor/run.py
++++ b/agent_eval/harbor/run.py
+@@ -658,7 +658,7 @@ def run_eval_on_harbor(
+     config_path: Path,
+     *,
+     image: str | None = None,
+-    model: str,
++    model: str | None = None,
+     output_dir: Path,
+     tasks_dir: Path,
+     jobs_dir: Path,
+@@ -685,6 +685,9 @@ def run_eval_on_harbor(
+     (one-shot convenience). ``regenerate=True`` forces regeneration.
+     """
+     config = EvalConfig.from_yaml(config_path)
++    model = model or config.models.skill
++    if not model:
++        raise ValueError("Harbor requires models.skill in the arm config or --model.")
+ 
+     # Resolve Harbor agent from eval.yaml runner.type if not explicitly passed.
+     if not agent_name:
+@@ -997,7 +1000,7 @@ def main() -> None:
+     p.add_argument("--image", default=None,
+                    help="Task image (required only when generating tasks; "
+                         "pre-generated tasks already reference their image)")
+-    p.add_argument("--model", required=True)
++    p.add_argument("--model", help="Override models.skill for this evaluation arm")
+     p.add_argument("--output", required=True, help="Harness run dir to write")
+     p.add_argument("--tasks-dir", required=True)
+     p.add_argument("--jobs-dir", required=True)
 diff --git a/agent_eval/harbor/tasks.py b/agent_eval/harbor/tasks.py
-index 6759690..ac3bdca 100644
+index 6759690..52abb3e 100644
 --- a/agent_eval/harbor/tasks.py
 +++ b/agent_eval/harbor/tasks.py
-@@ -419,13 +419,15 @@ def generate_tasks(
+@@ -105,7 +105,11 @@ def _bundle_eval_config(config_path: Path, judge_model: str | None = None,
+     if "dataset" in raw and isinstance(raw["dataset"], dict):
+         raw["dataset"] = {**raw["dataset"], "path": ""}
+     if judge_model:
+-        raw.setdefault("models", {})["judge"] = judge_model
++        models = raw.get("models")
++        if not isinstance(models, dict):
++            models = {"skill": models} if isinstance(models, str) else {}
++            raw["models"] = models
++        models["judge"] = judge_model
+     if no_llm_judges:
+         judges = raw.get("judges") or []
+         registry = None
+@@ -419,13 +423,15 @@ def generate_tasks(
      skill: str | None = None,
      workdir: str = "/workspace",
      cases: list[str] | None = None,
@@ -90,7 +152,7 @@ index c7b46fd..205971c 100644
      parser.add_argument("--judge-model", default=None,
                          help="Override models.judge in the bundled config (e.g. a "
 diff --git a/skills/eval-run/scripts/score.py b/skills/eval-run/scripts/score.py
-index 9eac520..85ad755 100644
+index 9eac520..a808898 100644
 --- a/skills/eval-run/scripts/score.py
 +++ b/skills/eval-run/scripts/score.py
 @@ -31,6 +31,7 @@ import threading
@@ -100,11 +162,11 @@ index 9eac520..85ad755 100644
 +from functools import partial
  from pathlib import Path
  from typing import Optional
-
+ 
 @@ -401,18 +402,9 @@ def load_case_record(case_dir, config, run_id=None, runs_dir=None):
          except (yaml.YAMLError, OSError):
              pass
-
+ 
 -    # --- Conversation text (convenience key for check judges) ---
 -    if record["events"]:
 -        from agent_eval.events import extract_conversation_text
@@ -139,18 +201,18 @@ index 9eac520..85ad755 100644
 +    if record["events"]:
 +        from agent_eval.events import extract_conversation_text
 +        record["conversation"] = extract_conversation_text(record["events"])
-
+ 
      # --- Logs (if traces config enables them) ---
      if run_id:
 @@ -1233,8 +1231,8 @@ def _enforce_bounds(value, bounds, judge_name):
      return value
-
-
+ 
+ 
 -def _log_judge_error(case_id, exc):
 -    """Shout about a scale breach; stay quiet about ordinary judge errors.
 +def _judge_error_record(case_id, exc):
 +    """Record a failed verdict and log scale breaches.
-
+ 
      A `ScoreRangeError` is a prompt/config bug that recurs every run and is
      worth seeing in the job log. Every judge error is already persisted on the
 @@ -1243,6 +1241,10 @@ def _log_judge_error(case_id, exc):
@@ -161,13 +223,13 @@ index 9eac520..85ad755 100644
 +    if isinstance(exc, JudgeProviderError):
 +        record["error_type"] = exc.error_type
 +    return record
-
-
+ 
+ 
  # `rationale` before `passed` for the same reason as `_score_judge_tool`: the
 @@ -1354,6 +1356,12 @@ def _judge_user_message(prompt, images=None):
      return parts
-
-
+ 
+ 
 +def _stream_anthropic_message(client, **kwargs):
 +    """Collect a complete judge response, including tool blocks and usage, at any output budget."""
 +    with client.messages.stream(**kwargs) as stream:
@@ -176,7 +238,7 @@ index 9eac520..85ad755 100644
 +
  def _call_judge_llm(prompt, model, system_prompt, images=None, max_tokens=4096):
      """Call the Anthropic API with a judge prompt. Returns raw response text.
-
+ 
 @@ -1361,8 +1369,8 @@ def _call_judge_llm(prompt, model, system_prompt, images=None, max_tokens=4096):
      _call_structured_judge (forced tool output).
      """
@@ -190,14 +252,14 @@ index 9eac520..85ad755 100644
          messages=[{"role": "user", "content": _judge_user_message(prompt, images)}],
 @@ -1370,7 +1378,7 @@ def _call_judge_llm(prompt, model, system_prompt, images=None, max_tokens=4096):
      return response.content[0].text.strip()
-
-
+ 
+ 
 -def _anthropic_tool_request(client, *, model, tool, system_prompt, user_content,
 +def _anthropic_tool_request(request, *, model, tool, system_prompt, user_content,
                              max_tokens):
      """The `tool` transport on the Anthropic SDK: a forced tool call, stepped
      down to `tool_choice: auto` when the model rejects forcing (Claude Opus 5.5
-@@ -1381,13 +1389,13 @@ def _anthropic_tool_request(client, *, model, tool, system_prompt, user_content,
+@@ -1381,26 +1389,31 @@ def _anthropic_tool_request(client, *, model, tool, system_prompt, user_content,
      kwargs = dict(model=model, max_tokens=max_tokens, system=system_prompt,
                    tools=[tool], messages=[{"role": "user", "content": user_content}])
      try:
@@ -210,18 +272,29 @@ index 9eac520..85ad755 100644
              raise
 -    return client.messages.create(tool_choice={"type": "auto"}, **kwargs), "auto"
 +    return request(tool_choice={"type": "auto"}, **kwargs), "auto"
-
-
+ 
+ 
  _SDK_WARNINGS = set()
-@@ -1401,6 +1409,7 @@ def _anthropic_verdict_request(client, *, model, tool, system_prompts, user_cont
+ 
+ 
+ def _anthropic_verdict_request(client, *, model, tool, system_prompts, user_content,
+-                               max_tokens, policy="auto"):
++                               max_tokens, policy="auto", reasoning_effort=None):
+     """One Anthropic judge request over the spec 015 rungs: the structured
+     output (`output_config.format`, no tools) first, the forced tool call
+     second. Returns `(response, transport, tool_choice_mode)`; the mode is
      None on `json_schema`. A refusal of the structured-output *parameter*
      (a 400 naming it, or an SDK without `output_config`) steps down; anything
      else propagates."""
 +    request = partial(_stream_anthropic_message, client)
++    if reasoning_effort is not None:
++        if not model.startswith("rits/"):
++            raise ValueError("reasoning_effort requires an Anthropic-compatible RITS judge")
++        request = partial(request, extra_body={"reasoning_effort": reasoning_effort})
      rungs = _verdict_rungs("anthropic", model, policy)
      nominal = _nominal_verdict_rung("anthropic", model, policy)
      last = None
-@@ -1408,7 +1417,7 @@ def _anthropic_verdict_request(client, *, model, tool, system_prompts, user_cont
+@@ -1408,7 +1421,7 @@ def _anthropic_verdict_request(client, *, model, tool, system_prompts, user_cont
          more = index + 1 < len(rungs)
          try:
              if transport == "json_schema":
@@ -230,7 +303,7 @@ index 9eac520..85ad755 100644
                      model=model, max_tokens=max_tokens,
                      system=system_prompts["json_schema"],
                      messages=[{"role": "user", "content": user_content}],
-@@ -1418,7 +1427,7 @@ def _anthropic_verdict_request(client, *, model, tool, system_prompts, user_cont
+@@ -1418,7 +1431,7 @@ def _anthropic_verdict_request(client, *, model, tool, system_prompts, user_cont
                  mode = None
              else:
                  response, mode = _anthropic_tool_request(
@@ -239,7 +312,25 @@ index 9eac520..85ad755 100644
                      user_content=user_content, max_tokens=max_tokens)
          except TypeError as exc:
              # An `anthropic` SDK older than 0.77.0 has no `output_config`.
-@@ -1524,6 +1533,11 @@ def _call_structured_judge(prompt, model, feedback_type, images=None,
+@@ -1479,7 +1492,7 @@ def _anthropic_json_verdict(response, tool, model):
+ 
+ 
+ def _call_structured_judge(prompt, model, feedback_type, images=None,
+-                           max_tokens=4096, bounds=None, verdict="auto"):
++                           max_tokens=4096, bounds=None, verdict="auto", reasoning_effort=None):
+     """Call an LLM judge on the Anthropic SDK. Returns (value, rationale).
+ 
+     feedback_type "bool" → (passed: bool, rationale); anything else →
+@@ -1505,7 +1518,7 @@ def _call_structured_judge(prompt, model, feedback_type, images=None,
+     response, transport, mode = _anthropic_verdict_request(
+         client, model=model, tool=tool, system_prompts=_system_prompts(is_bool, bounds),
+         user_content=_judge_user_message(prompt, images), max_tokens=max_tokens,
+-        policy=verdict)
++        policy=verdict, reasoning_effort=reasoning_effort)
+     usage = _usage_from_anthropic_response(response, model)
+     _record_judge_usage(usage)
+     if transport == "json_schema":
+@@ -1524,6 +1537,11 @@ def _call_structured_judge(prompt, model, feedback_type, images=None,
              if result is not None:
                  break
      if result is None:
@@ -251,7 +342,7 @@ index 9eac520..85ad755 100644
          if mode != "function":
              raise JudgeProviderError(
                  f"judge returned no valid {tool['name']} tool call under tool_choice="
-@@ -2540,18 +2554,29 @@ def _call_structured_judge_openai(prompt, model, feedback_type, images=None,
+@@ -2540,18 +2558,29 @@ def _call_structured_judge_openai(prompt, model, feedback_type, images=None,
                  f"{judge_tool['name']} verdict schema", error_type="bad_verdict",
                  retryable=False, verdict_transport="json_schema")
          return JudgeOutcome(result[0], result[1], usage=usage)
@@ -284,17 +375,17 @@ index 9eac520..85ad755 100644
 +    # Only the forced mode can fall back to a text verdict.
      verdict = parser((message.content or "").strip())
      return JudgeOutcome(verdict[0], verdict[1], usage=usage)
-
-@@ -2892,7 +2917,7 @@ def _normalize_result(result):
+ 
+@@ -2892,7 +2921,7 @@ def _normalize_result(result):
  def _aggregate_samples(runs, judge_type):
      """Reduce N stochastic-judge samples to one value + rationale, recording spread.
-
+ 
 -    `runs` is a list of {value, rationale?, error?}. Numeric (score) judges
 +    `runs` is a list of {value, rationale?, error?, error_type?}. Numeric (score) judges
      reduce by median (noise reduction, returns an actually-observed score via
      median_low); bool judges by majority vote. The kept rationale is one from a
      sample matching the reduced value, so it stays consistent with the score.
-@@ -2903,8 +2928,8 @@ def _aggregate_samples(runs, judge_type):
+@@ -2903,8 +2932,8 @@ def _aggregate_samples(runs, judge_type):
      error_count = sum(1 for r in runs if r.get("error"))
      all_ok = error_count == 0
      if not vals:
@@ -305,7 +396,7 @@ index 9eac520..85ad755 100644
                  "stability": {"samples": len(runs), "error_count": error_count,
                                 "values": []}}
      # bool must be checked before int (bool is a subclass of int)
-@@ -2937,7 +2962,8 @@ def _aggregate_samples(runs, judge_type):
+@@ -2937,7 +2966,8 @@ def _aggregate_samples(runs, judge_type):
      if not stability.get("stable"):
          result["sample_rationales"] = [
              {"value": r.get("value"), "rationale": r.get("rationale", ""),
@@ -314,8 +405,8 @@ index 9eac520..85ad755 100644
 +             **({"error_type": r["error_type"]} if "error_type" in r else {})}
              for r in runs]
      return result
-
-@@ -3323,8 +3349,7 @@ def score_cases(judges, case_dirs, config, run_id=None, samples_override=None):
+ 
+@@ -3323,8 +3353,7 @@ def score_cases(judges, case_dirs, config, run_id=None, samples_override=None):
                              v = _enforce_bounds(v, bounds, name)
                              runs.append({"value": v, "rationale": rat})
                          except Exception as e:
@@ -325,7 +416,7 @@ index 9eac520..85ad755 100644
                      case_results[name] = _aggregate_samples(runs, judge_type)
                  else:
                      v, rat = _run_scorer()
-@@ -3332,8 +3357,7 @@ def score_cases(judges, case_dirs, config, run_id=None, samples_override=None):
+@@ -3332,8 +3361,7 @@ def score_cases(judges, case_dirs, config, run_id=None, samples_override=None):
                      case_results[name] = {"value": v, "rationale": rat,
                                            "judge_type": judge_type}
              except Exception as e:
@@ -335,11 +426,16 @@ index 9eac520..85ad755 100644
                                        "judge_type": judge_type}
              if modes and isinstance(case_results.get(name), dict):
                  case_results[name]["tool_choice_mode"] = modes[-1]
-@@ -4132,12 +4156,16 @@ def _load_llm_judge(jc, config, project_root=None):
+@@ -4132,12 +4160,21 @@ def _load_llm_judge(jc, config, project_root=None):
      # enforced only when a `score_range` is declared (see `judge_bounds`), so the
      # stated scale always matches the enforced one.
      backend, model_arg = resolve_judge_backend(judge_model)
 +    budget = {} if jc.max_tokens is None else {"max_tokens": jc.max_tokens}
++    if jc.reasoning_effort is not None and (backend != "anthropic" or not model_arg.startswith("rits/")):
++        raise ValueError(f"Judge '{jc.name}': reasoning_effort requires an Anthropic-compatible RITS judge")
++    anthropic_kwargs = dict(budget)
++    if jc.reasoning_effort is not None:
++        anthropic_kwargs["reasoning_effort"] = jc.reasoning_effort
 +    if backend == "runner" and budget:
 +        raise ValueError(f"Judge '{jc.name}': 'max_tokens' requires an SDK-backed prompt judge")
      # An `openrouter:/` judge binds to its dedicated client (spec 014): routing
@@ -350,22 +446,49 @@ index 9eac520..85ad755 100644
          model_arg, jc.provider_options)
 +    openai_kwargs = {**budget, **openai_kwargs}
      verdict = _verdict_policy(jc, config)
-
+ 
      def scorer(outputs=None, **kwargs):
-@@ -4146,7 +4174,8 @@ def _load_llm_judge(jc, config, project_root=None):
+@@ -4146,7 +4183,8 @@ def _load_llm_judge(jc, config, project_root=None):
          images = _extract_images(out)
          if backend == "anthropic":
              return _call_structured_judge(rendered, model_arg, feedback_type,
 -                                          images=images, bounds=bounds, verdict=verdict)
 +                                          images=images, bounds=bounds, verdict=verdict,
-+                                          **budget)
++                                          **anthropic_kwargs)
          if backend == "openai":
              return _call_structured_judge_openai(
                  rendered, model_arg, feedback_type, images=images, bounds=bounds,
-@@ -4260,6 +4289,12 @@ def compare_runs(run_a_dir, run_b_dir, config, case_ids,
+@@ -4201,7 +4239,7 @@ class PairwiseResult:
+ 
+ def compare_runs(run_a_dir, run_b_dir, config, case_ids,
+                  prompt=None, prompt_file=None, model=None,
+-                 provider_options=None, verdict=None):
++                 provider_options=None, verdict=None, reasoning_effort=None):
+     """Compare two runs using position-swapped LLM judge.
+ 
+     `provider_options` is the pairwise judge's `JudgeConfig.provider_options`
+@@ -4230,6 +4268,8 @@ def compare_runs(run_a_dir, run_b_dir, config, case_ids,
+         return {"error": (f"pairwise judging does not support runner-backed "
+                           f"models ({model!r}); use an 'anthropic:/' or "
+                           f"'openai:/' model")}
++    if reasoning_effort is not None and (backend != "anthropic" or not model_arg.startswith("rits/")):
++        return {"error": "reasoning_effort requires an Anthropic-compatible RITS judge"}
+     judge_client_cfg = resolve_judge_client(
+         model, getattr(getattr(config, "models", None), "providers", None))
+     try:
+@@ -4241,6 +4281,8 @@ def compare_runs(run_a_dir, run_b_dir, config, case_ids,
+     except Exception as e:
+         return {"error": str(e)}
+     judge_kwargs = _openai_judge_kwargs(judge_client_cfg, model_arg, provider_options)
++    if reasoning_effort is not None:
++        judge_kwargs["reasoning_effort"] = reasoning_effort
+     judge_kwargs["verdict"] = (verdict or getattr(getattr(config, "models", None),
+                                                   "judge_verdict", "auto") or "auto")
+ 
+@@ -4260,6 +4302,12 @@ def compare_runs(run_a_dir, run_b_dir, config, case_ids,
                                    error=f"Missing output: a={bool(output_a)}, b={bool(output_b)}")
          result = PairwiseResult(case_id=case_id)
-
+ 
 +        # Render the shared case context once, before assigning either output
 +        # to A or B. Keep agent-produced artifacts in the swapped messages.
 +        context = {key: value for key, value in record_a.items()
@@ -375,7 +498,7 @@ index 9eac520..85ad755 100644
          # Both sides are agent-produced — fence them so the comparison
          # system prompt's untrusted-data guard has a boundary to point at.
          # The label stays side-neutral: msg_ba reuses these strings under
-@@ -4267,7 +4302,7 @@ def compare_runs(run_a_dir, run_b_dir, config, case_ids,
+@@ -4267,7 +4315,7 @@ def compare_runs(run_a_dir, run_b_dir, config, case_ids,
          output_a = _fence_untrusted(output_a, "output")
          output_b = _fence_untrusted(output_b, "output")
          msg_ab = f"## Output A\n\n{output_a}\n\n## Output B\n\n{output_b}"
@@ -384,16 +507,25 @@ index 9eac520..85ad755 100644
                                     model_arg, **judge_kwargs)
          _take_pairwise_usage(pref_ab, result)
          if pref_ab:
-@@ -4278,7 +4313,7 @@ def compare_runs(run_a_dir, run_b_dir, config, case_ids,
+@@ -4278,7 +4326,7 @@ def compare_runs(run_a_dir, run_b_dir, config, case_ids,
              return result
-
+ 
          msg_ba = f"## Output A\n\n{output_b}\n\n## Output B\n\n{output_a}"
 -        pref_ba, err = _call_judge(backend, client, comparison_prompt, msg_ba,
 +        pref_ba, err = _call_judge(backend, client, case_prompt, msg_ba,
                                     model_arg, **judge_kwargs)
          _take_pairwise_usage(pref_ba, result)
          if pref_ba:
-@@ -4547,6 +4582,7 @@ def _call_judge(backend, client, system_prompt, user_message, model,
+@@ -4537,7 +4585,7 @@ def _check_pairwise_verdict(data, model):
+ 
+ 
+ def _call_judge(backend, client, system_prompt, user_message, model,
+-                max_tokens=16384, verdict="auto", **openai_kwargs):
++                max_tokens=16384, verdict="auto", reasoning_effort=None, **openai_kwargs):
+     """Run one pairwise comparison, dispatching on the resolved judge backend so
+     an OpenAI (or OpenAI-compatible / OpenRouter) model can judge alongside
+     Anthropic. `verdict` is the spec 015 policy; `openai_kwargs`
+@@ -4547,11 +4595,12 @@ def _call_judge(backend, client, system_prompt, user_message, model,
          return _call_pairwise_openai(client, system_prompt, user_message, model,
                                       max_tokens=max_tokens, verdict=verdict,
                                       **openai_kwargs)
@@ -401,14 +533,48 @@ index 9eac520..85ad755 100644
      try:
          response, transport, _mode = _anthropic_verdict_request(
              client, model=model, tool=_PAIRWISE_TOOL, system_prompts=_PAIRWISE_PROMPTS,
+             user_content=f"{system_prompt}\n\n{user_message}", max_tokens=max_tokens,
+-            policy=verdict)
++            policy=verdict, reasoning_effort=reasoning_effort)
+         usage = _usage_from_anthropic_response(response, model)
+         if transport == "json_schema":
+             try:
+@@ -4560,7 +4609,8 @@ def _call_judge(backend, client, system_prompt, user_message, model,
+                 # Retry once with a larger budget if the reply was truncated.
+                 if exc.error_type == "truncated" and max_tokens < 32768:
+                     return _call_judge(backend, client, system_prompt, user_message,
+-                                       model, max_tokens=max_tokens * 2, verdict=verdict)
++                                       model, max_tokens=max_tokens * 2, verdict=verdict,
++                                       reasoning_effort=reasoning_effort)
+                 raise
+             _check_pairwise_verdict(data, model)
+             return {**data, "_usage": usage}, None
+@@ -4589,7 +4639,8 @@ def _call_judge(backend, client, system_prompt, user_message, model,
+         # Retry once with a larger budget if the response was truncated.
+         if response.stop_reason == "max_tokens" and max_tokens < 32768:
+             return _call_judge(backend, client, system_prompt, user_message, model,
+-                               max_tokens=max_tokens * 2, verdict=verdict)
++                               max_tokens=max_tokens * 2, verdict=verdict,
++                               reasoning_effort=reasoning_effort)
+         detail = f"; the verdict is invalid: {invalid}" if invalid else ""
+         return None, (f"No submit_comparison tool_use in response "
+                       f"(stop_reason={response.stop_reason}){detail}")
+@@ -5100,6 +5151,7 @@ def cmd_pairwise(args):
+             provider_options=(pairwise_jc.provider_options
+                               if pairwise_jc else None),
+             verdict=(pairwise_jc.verdict or None) if pairwise_jc else None,
++            reasoning_effort=pairwise_jc.reasoning_effort if pairwise_jc else None,
+         )
+         if "error" in r:
+             print(f"ERROR: {r['error']}", file=sys.stderr)
 diff --git a/tests/test_config_score_scale.py b/tests/test_config_score_scale.py
 index 623a141..734978e 100644
 --- a/tests/test_config_score_scale.py
 +++ b/tests/test_config_score_scale.py
 @@ -36,6 +36,22 @@ def test_bool_judge_without_a_score_range_is_fine(tmp_path):
      assert cfg.judges[0].score_range is None
-
-
+ 
+ 
 +@pytest.mark.parametrize("value", ["0", "-1", "true", "2.5", "'8192'"])
 +def test_completion_budget_must_be_a_positive_integer(tmp_path, value):
 +    with pytest.raises(ValueError, match="'max_tokens' must be an integer >= 1"):
@@ -435,7 +601,7 @@ index e08beeb..70a3cec 100644
 @@ -575,6 +575,40 @@ class TestLoadCaseRecord:
          record = load_case_record(case_dir, config)
          assert record["events"] == []
-
+ 
 +    def test_structured_harbor_stdout_supplies_conversation_and_tool_trace(self, tmp_path):
 +        from agent_eval.config import EvalConfig
 +        from score import _render_jinja2_template, load_case_record
@@ -470,7 +636,7 @@ index e08beeb..70a3cec 100644
 +        assert record["events"] == []
 +        assert record["conversation"] == "Plain response"
 +
-
+ 
  # ---------------------------------------------------------------------------
  # T010: {{ conversation }} rendering
 diff --git a/tests/test_harbor_task_generation.py b/tests/test_harbor_task_generation.py
@@ -504,12 +670,12 @@ index 7ca9735..c794b2f 100644
  from types import SimpleNamespace
 -from unittest.mock import Mock, patch
 +from unittest.mock import MagicMock, Mock, patch
-
+ 
  import pytest
  import yaml
 @@ -97,12 +97,12 @@ class TestLLMRubricJudgeLoading:
          judge_config = config_with_llm_rubric.judges[0]
-
+ 
          # Mock the Anthropic client
 -        mock_client = Mock()
 +        mock_client = MagicMock()
@@ -519,24 +685,24 @@ index 7ca9735..c794b2f 100644
          mock_response.content[0].text = '{"score": 3, "rationale": "ok"}'
 -        mock_client.messages.create.return_value = mock_response
 +        mock_client.messages.stream.return_value.__enter__.return_value.get_final_message.return_value = mock_response
-
+ 
          with patch.dict('os.environ', {'ANTHROPIC_API_KEY': 'test-key'}):
              with patch('score._get_anthropic_client', return_value=mock_client):
 @@ -112,8 +112,8 @@ class TestLLMRubricJudgeLoading:
                  result = scorer(outputs={"files": {"output.txt": "test content"}})
-
+ 
          # Verify the API was called with the llm_rubric prompt
 -        mock_client.messages.create.assert_called_once()
 -        call_args = mock_client.messages.create.call_args
 +        mock_client.messages.stream.assert_called_once()
 +        call_args = mock_client.messages.stream.call_args
          messages = call_args[1]['messages']
-
+ 
          # The prompt should contain the llm_rubric text
 @@ -125,12 +125,12 @@ class TestLLMRubricJudgeLoading:
-
+ 
          judge_config = config_with_both_fields.judges[0]
-
+ 
 -        mock_client = Mock()
 +        mock_client = MagicMock()
          mock_response = Mock()
@@ -545,22 +711,22 @@ index 7ca9735..c794b2f 100644
          mock_response.content[0].text = '{"score": 3, "rationale": "ok"}'
 -        mock_client.messages.create.return_value = mock_response
 +        mock_client.messages.stream.return_value.__enter__.return_value.get_final_message.return_value = mock_response
-
+ 
          with patch.dict('os.environ', {'ANTHROPIC_API_KEY': 'test-key'}):
              with patch('score._get_anthropic_client', return_value=mock_client):
 @@ -139,7 +139,7 @@ class TestLLMRubricJudgeLoading:
                  result = scorer(outputs={"files": {"output.txt": "test"}})
-
+ 
          # Verify the rubric prompt was used, not the regular prompt
 -        call_args = mock_client.messages.create.call_args
 +        call_args = mock_client.messages.stream.call_args
          messages = call_args[1]['messages']
-
+ 
          # Should contain "Use this rubric" not "This should be ignored"
 @@ -186,12 +186,12 @@ class TestLLMRubricJudgeLoading:
-
+ 
          judge_config = config_with_llm_rubric.judges[0]
-
+ 
 -        mock_client = Mock()
 +        mock_client = MagicMock()
          mock_response = Mock()
@@ -569,22 +735,22 @@ index 7ca9735..c794b2f 100644
          mock_response.content[0].text = '{"score": 5, "rationale": "test"}'
 -        mock_client.messages.create.return_value = mock_response
 +        mock_client.messages.stream.return_value.__enter__.return_value.get_final_message.return_value = mock_response
-
+ 
          # Create outputs with events for conversation extraction
          outputs = {
 @@ -210,7 +210,7 @@ class TestLLMRubricJudgeLoading:
                  result = scorer(outputs=outputs)
-
+ 
          # Verify the API was called with both rubric and conversation
 -        call_args = mock_client.messages.create.call_args
 +        call_args = mock_client.messages.stream.call_args
          messages = call_args[1]['messages']
          message_content = messages[0]['content']
-
+ 
 @@ -235,12 +235,12 @@ class TestLLMRubricJudgeLoading:
              llm_rubric="Evaluate based on {{ conversation }}"
          )
-
+ 
 -        mock_client = Mock()
 +        mock_client = MagicMock()
          mock_response = Mock()
@@ -593,17 +759,17 @@ index 7ca9735..c794b2f 100644
          mock_response.content[0].text = '{"score": 5, "rationale": "test"}'
 -        mock_client.messages.create.return_value = mock_response
 +        mock_client.messages.stream.return_value.__enter__.return_value.get_final_message.return_value = mock_response
-
+ 
          outputs = {
              "events": [{"type": "assistant", "text": "Test response"}],
 @@ -252,7 +252,7 @@ class TestLLMRubricJudgeLoading:
                  scorer = score._load_llm_judge(jc, config)
                  result = scorer(outputs=outputs)
-
+ 
 -        call_args = mock_client.messages.create.call_args
 +        call_args = mock_client.messages.stream.call_args
          message_content = call_args[1]['messages'][0]['content']
-
+ 
          # Should contain the conversation template result, but not duplicated
 @@ -470,8 +470,8 @@ def test_anthropic_judge_returns_usage_side_channel():
          usage=SimpleNamespace(input_tokens=120, output_tokens=15,
@@ -621,17 +787,17 @@ index 6001cf7..efad4a8 100644
 --- a/tests/test_pairwise_providers.py
 +++ b/tests/test_pairwise_providers.py
 @@ -7,6 +7,7 @@ hand the raw prefixed id to the Anthropic Messages API.
-
+ 
  import json
  import sys
 +from contextlib import contextmanager
  from pathlib import Path
-
+ 
  import pytest
 @@ -101,6 +102,23 @@ def _run_one_comparison(model, *, openai_raises=False, anthropic_raises=False):
      return result, captured
-
-
+ 
+ 
 +def test_comparison_grounds_both_positions_in_the_same_case():
 +    config = EvalConfig(name="example", skill="example")
 +    records = [{"inputs": "upgrade RDS", "annotations": {"required": "StorageLV"},
@@ -662,15 +828,15 @@ index 6001cf7..efad4a8 100644
                                       verdict="tool")
      assert err is None and verdict["preferred"] == "B"
 @@ -376,17 +394,13 @@ def test_pairwise_openai_doubles_the_budget_when_structured_output_is_cut_off():
-
-
+ 
+ 
  def test_pairwise_anthropic_structured_output_and_fallback():
 -    calls = []
      text_block = SimpleNamespace(type="text", text='{"reasoning": "r", "preferred": "B"}')
      reply = SimpleNamespace(id="m", model="claude-opus-5-5", content=[text_block],
                              stop_reason="end_turn",
                              usage=SimpleNamespace(input_tokens=30, output_tokens=3))
-
+ 
 -    def create(**kw):
 -        calls.append(kw)
 -        return reply
@@ -684,7 +850,7 @@ index 6001cf7..efad4a8 100644
 @@ -445,7 +459,12 @@ def _anthropic_scripted(*script):
              raise step
          return step
-
+ 
 -    client = SimpleNamespace(messages=SimpleNamespace(create=create))
 +    @contextmanager
 +    def stream(**kwargs):
@@ -694,11 +860,11 @@ index 6001cf7..efad4a8 100644
 +    client = SimpleNamespace(messages=SimpleNamespace(stream=stream))
      client.calls = calls
      return client
-
+ 
 @@ -587,6 +606,47 @@ def test_pairwise_anthropic_invalid_text_verdict_still_takes_the_truncation_retr
      assert client.calls[1]["max_tokens"] == 2048
-
-
+ 
+ 
 +def test_pairwise_anthropic_sdk_streams_the_full_budget_retry():
 +    anthropic = pytest.importorskip("anthropic")
 +    import httpx
@@ -755,7 +921,7 @@ index f077328..f8214df 100644
 +            mock_client.return_value.messages.stream.return_value.__enter__.return_value.get_final_message.return_value = resp
              val, rat = score._call_structured_judge("p", "m", "score", verdict="tool")
          assert val == 4 and rat == "solid across criteria"
-
+ 
 @@ -287,7 +287,7 @@ class TestStructuredJudge:
          resp = self._resp(self._tool_use(
              "submit_evaluation", {"passed": False, "rationale": "missing field"}))
@@ -764,7 +930,7 @@ index f077328..f8214df 100644
 +            mock_client.return_value.messages.stream.return_value.__enter__.return_value.get_final_message.return_value = resp
              val, rat = score._call_structured_judge("p", "m", "bool", verdict="tool")
          assert val is False and rat == "missing field"
-
+ 
 @@ -296,7 +296,7 @@ class TestStructuredJudge:
          import score
          resp = self._resp(self._text('{"score": 3, "rationale": "adequate"}'))
@@ -773,7 +939,7 @@ index f077328..f8214df 100644
 +            mock_client.return_value.messages.stream.return_value.__enter__.return_value.get_final_message.return_value = resp
              val, rat = score._call_structured_judge("p", "m", "score")
          assert val == 3 and rat == "adequate"
-
+ 
 @@ -1082,10 +1082,10 @@ class TestJudgeRequestPayload:
                                   "text": '{"rationale": "r", "score": 1}'})()]
          resp = type("R", (), {"content": blocks, "stop_reason": "end_turn"})()
@@ -785,7 +951,7 @@ index f077328..f8214df 100644
              score._call_structured_judge("p", "m", "score", bounds=bounds, verdict=verdict)
 -        return create.call_args.kwargs
 +        return stream.call_args.kwargs
-
+ 
      def test_declared_range_reaches_system_prompt_and_schema(self):
          kwargs = self._capture((0.0, 2.0, True))
 @@ -1364,10 +1364,10 @@ class TestLLMJudgeWiring:
@@ -798,13 +964,13 @@ index f077328..f8214df 100644
              scorer(outputs={})
 -            return mock_client.return_value.messages.create.call_args.kwargs
 +            return mock_client.return_value.messages.stream.call_args.kwargs
-
+ 
      def test_declared_range_reaches_the_system_prompt_and_schema(self):
          kwargs = self._request(feedback_type="int", score_range=[0, 2])
 @@ -1397,6 +1397,26 @@ class TestLLMJudgeWiring:
          kwargs = self._request(judge_verdict="auto", feedback_type="int", verdict="tool")
          assert kwargs["tool_choice"] == {"type": "tool", "name": "submit_score"}
-
+ 
 +    def test_anthropic_completion_budget(self):
 +        assert self._request()["max_tokens"] == 4096
 +        assert self._request(max_tokens=65536)["max_tokens"] == 65536
@@ -825,13 +991,13 @@ index f077328..f8214df 100644
 +            assert score._load_llm_judge(jc, config)(outputs={})[0] is True
 +        assert client.calls[0][token_param] == 16384
 +
-
+ 
  class TestSignedScale:
      """A preference judge on [-1, 1] must not have its verdict inverted."""
 @@ -2298,7 +2318,14 @@ def _anthropic_client(*script):
              raise step
          return step
-
+ 
 -    client = SimpleNamespace(messages=SimpleNamespace(create=create))
 +    from contextlib import contextmanager
 +
@@ -843,11 +1009,11 @@ index f077328..f8214df 100644
 +    client = SimpleNamespace(messages=SimpleNamespace(stream=stream))
      client.calls = calls
      return client
-
+ 
 @@ -2328,6 +2355,50 @@ def _response_format_refusal():
                       "raw": "response_format json_schema is not supported by this model"}})
-
-
+ 
+ 
 +@pytest.mark.parametrize("feedback_type", ["bool", "score"])
 +def test_anthropic_tool_truncation_is_a_judge_error(feedback_type):
 +    import score

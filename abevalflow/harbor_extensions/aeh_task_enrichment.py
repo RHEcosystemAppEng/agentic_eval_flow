@@ -203,15 +203,26 @@ def _enrich_one_task(
             cfg["dataset"]["path"] = "cases"
         elif "dataset" not in cfg:
             cfg["dataset"] = {"path": "cases"}
+        models = cfg.get("models")
         if skill_model or judge_model:
-            models = cfg.get("models")
             if not isinstance(models, dict):
-                models = {}
+                models = {"skill": models} if isinstance(models, str) else {}
                 cfg["models"] = models
             if skill_model:
                 models["skill"] = skill_model
             if judge_model:
                 models["judge"] = judge_model
+        runner = cfg.get("runner") or {}
+        agent_model = models.get("skill") if isinstance(models, dict) else models
+        if (
+            isinstance(runner, dict)
+            and runner.get("type") == "claude-code"
+            and runner.get("effort")
+            and isinstance(agent_model, str)
+            and agent_model.startswith(("anthropic/rits/", "anthropic:/rits/"))
+        ):
+            task_env = task_config.setdefault("environment", {}).setdefault("env", {})
+            task_env["CLAUDE_CODE_EXTRA_BODY"] = json.dumps({"reasoning_effort": runner["effort"]})
         if reward_inject is not None and not (isinstance(cfg.get("reward"), dict) and cfg["reward"]):
             # Only Agentic Eval Flow-injected rewards get score_range [0, 1]. Do not
             # rewrite submission-authored weighted rewards that omit score_range
