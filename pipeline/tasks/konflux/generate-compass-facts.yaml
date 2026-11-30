@@ -8,7 +8,7 @@ metadata:
 spec:
   description: >-
     Generate Compass SoundCheck fact payloads from evaluation phase
-    summaries. Validates each JSON file in the summary directory
+    summaries. Validates each *-summary.json file in the summary directory
     against the phase summary schema and writes fact data files to the
     workspace. The generated files contain factRef and data only —
     entityRef is injected by the publishing step. No Compass

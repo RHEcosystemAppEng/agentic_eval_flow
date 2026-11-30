@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Generate Compass SoundCheck fact data files from phase summary files.
 
-Reads all JSON files from a summary directory, validates each against
+Reads *-summary.json files from a summary directory, validates each against
 the phase summary schema, and writes fact data files (factRef + data,
 no entityRef) to an output directory.  No Compass interaction — this
 is a pure transformation step.  The publishing task injects entityRef
@@ -50,19 +50,19 @@ def main() -> int:
         logger.error("Not a directory: %s", args.summary_dir)
         return 1
 
-    json_files = sorted(args.summary_dir.glob("*.json"))
-    if not json_files:
-        logger.error("No JSON files found in %s", args.summary_dir)
+    summary_files = sorted(args.summary_dir.glob("*-summary.json"))
+    if not summary_files:
+        logger.error("No phase summary files (*-summary.json) found in %s", args.summary_dir)
         return 1
 
     phases = []
     seen: set[str] = set()
-    for path in json_files:
+    for path in summary_files:
         try:
             phase_result = load_phase_summary(path)
         except Exception as exc:
-            logger.warning("Skipping %s: %s", path.name, exc)
-            continue
+            logger.error("Invalid phase summary %s: %s", path.name, exc)
+            return 1
 
         if phase_result.phase in seen:
             logger.warning("Skipping %s: duplicate phase %r", path.name, phase_result.phase)
@@ -71,10 +71,6 @@ def main() -> int:
         seen.add(phase_result.phase)
         phases.append(phase_result)
         logger.info("Loaded phase %r from %s (%d checks)", phase_result.phase, path.name, phase_result.checks_total)
-
-    if not phases:
-        logger.error("No valid phase summaries found")
-        return 1
 
     eval_result = build_mcp_eval_result(phases)
     written = generate_mcp_eval_fact_files(eval_result, args.output_dir)
