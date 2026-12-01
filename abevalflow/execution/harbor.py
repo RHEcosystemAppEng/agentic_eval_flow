@@ -97,7 +97,8 @@ class HarborRunner(BaseRunner):
             materialize_aeh_case_outputs(
                 Path(config),
                 Path(output),
-                Path(jobs_dir) if jobs_dir else None,
+                Path(jobs_dir),
+                Path(tasks_dir),
             )
         except Exception as exc:
             print(f"WARN: failed to materialize AEH case outputs: {exc}")

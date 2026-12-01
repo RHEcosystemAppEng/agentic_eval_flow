@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import shutil
 from pathlib import Path
 
@@ -49,9 +50,19 @@ def _output_paths_from_config(config: Path) -> list[str]:
 
 
 def _case_id_from_trial_dir(trial_dir: Path) -> str:
-    """Harbor trial dirs are often case-001__AbCdEf; score.py wants case-001."""
-    name = trial_dir.name
-    return name.split("__", 1)[0] if "__" in name else name
+    """Use Harbor's full task name when its trial directory is shortened."""
+    result = trial_dir / "result.json"
+    if result.is_file():
+        try:
+            data = json.loads(result.read_text())
+            task_name = data.get("task_name") if isinstance(data, dict) else None
+            if isinstance(task_name, str):
+                case_id = Path(task_name).name
+                if case_id not in {"", ".", ".."}:
+                    return case_id
+        except (OSError, ValueError):
+            pass
+    return trial_dir.name.rsplit("__", 1)[0]
 
 
 def _iter_harbor_trial_dirs(jobs_dir: Path | None) -> list[Path]:
@@ -74,27 +85,76 @@ def _iter_harbor_trial_dirs(jobs_dir: Path | None) -> list[Path]:
     return trials
 
 
+def _final_agent_response(trial_dir: Path) -> str:
+    """Extract user-facing text without copying prompts, tool output, or thinking."""
+    agent_dir = trial_dir / "agent"
+    if agent_dir.is_symlink():
+        return ""
+    for name in ("claude-code.txt", "codex.txt"):
+        path = agent_dir / name
+        if not path.is_file() or path.is_symlink():
+            continue
+        response = ""
+        with path.open(encoding="utf-8", errors="replace") as stream:
+            for line in stream:
+                try:
+                    event = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                if not isinstance(event, dict):
+                    continue
+                if name == "claude-code.txt" and event.get("type") == "result":
+                    value = event.get("result")
+                    response = value.strip() if isinstance(value, str) and not event.get("is_error") else ""
+                elif name == "codex.txt" and event.get("type") == "item.completed":
+                    item = event.get("item")
+                    if isinstance(item, dict) and item.get("type") == "agent_message":
+                        value = item.get("text")
+                        if isinstance(value, str) and value.strip():
+                            response = value.strip()
+        if response:
+            return response
+    return ""
+
+
 def materialize_aeh_case_outputs(
     config: Path,
     output_dir: Path,
     jobs_dir: Path | None = None,
+    tasks_dir: Path | None = None,
 ) -> int:
-    """Copy Harbor verifier/<outputs.path> into output_dir/cases/<case_id>/<path>.
+    """Stage Harbor artifacts and the final response under each case directory.
 
-    AEH score.py pairwise expects ``cases/<case_id>/<outputs.path>/…`` under the
-    run directory. Upstream Harbor only mirrors ``verifier/artifacts``, while
-    generated test.sh writes ``verifier/<outputs.path>``.
+    Preserve generated task IDs even when a trial produces no evidence, so
+    comparison can report the missing case.
 
     Returns:
-        Number of distinct case directories that received at least one copy.
+        Number of distinct cases with copied verifier artifacts.
     """
     output_paths = _output_paths_from_config(config)
+    cases_dir = output_dir / "cases"
+    if tasks_dir is not None:
+        for task in tasks_dir.glob("*/task.toml"):
+            (cases_dir / task.parent.name).mkdir(parents=True, exist_ok=True)
+
     materialized: set[str] = set()
 
     for trial in _iter_harbor_trial_dirs(jobs_dir):
         case_id = _case_id_from_trial_dir(trial)
+        case_dir = cases_dir / case_id
+        case_dir.mkdir(parents=True, exist_ok=True)
+        response_path = case_dir / ".abeval-final-response.txt"
+        response = _final_agent_response(trial)
+        if response:
+            response_path.write_text(response + "\n", encoding="utf-8")
+        else:
+            response_path.unlink(missing_ok=True)
+
         copied_any = False
         for out_path in output_paths:
+            dst = case_dir / out_path
+            if dst.exists():
+                shutil.rmtree(dst)
             src = trial / "verifier" / out_path
             if not src.is_dir():
                 art = trial / "verifier" / "artifacts"
@@ -102,9 +162,6 @@ def materialize_aeh_case_outputs(
                     src = art
                 else:
                     continue
-            dst = output_dir / "cases" / case_id / out_path
-            if dst.exists():
-                shutil.rmtree(dst)
             dst.parent.mkdir(parents=True, exist_ok=True)
             shutil.copytree(src, dst)
             copied_any = True
@@ -117,6 +174,6 @@ def materialize_aeh_case_outputs(
     else:
         print(
             f"WARN: no verifier/{'/'.join(output_paths)} (or artifacts) found under "
-            f"jobs_dir={jobs_dir}; score.py pairwise will fail without cases/"
+            f"jobs_dir={jobs_dir}"
         )
     return n

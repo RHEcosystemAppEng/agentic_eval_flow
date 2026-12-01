@@ -168,7 +168,7 @@ index c7b46fd..205971c 100644
      parser.add_argument("--judge-model", default=None,
                          help="Override models.judge in the bundled config (e.g. a "
 diff --git a/skills/eval-run/scripts/score.py b/skills/eval-run/scripts/score.py
-index 9eac520..a808898 100644
+index 9eac520..675c7cc 100644
 --- a/skills/eval-run/scripts/score.py
 +++ b/skills/eval-run/scripts/score.py
 @@ -31,6 +31,7 @@ import threading
@@ -532,7 +532,30 @@ index 9eac520..a808898 100644
                                     model_arg, **judge_kwargs)
          _take_pairwise_usage(pref_ba, result)
          if pref_ba:
-@@ -4537,7 +4585,7 @@ def _check_pairwise_verdict(data, model):
+@@ -4373,7 +4421,7 @@ def _compute_pairwise_stability(runs):
+
+
+ def _format_outputs_for_pairwise(record):
+-    """Render the full set of skill-output files for a case as markdown.
++    """Render a case's final response and skill-output files as markdown.
+
+     Mirrors how the regular LLM judges see {{ outputs }} (via _OutputsProxy):
+     every artifact file (RFE task, review with rubric scores, feasibility
+@@ -4382,7 +4430,13 @@ def _format_outputs_for_pairwise(record):
+     task file. Returns "" when the case produced no files.
+     """
+     files = record.get("files") or {}
++    if not files:
++        return ""
+     parts = []
++    if record.get("case_dir"):
++        response = Path(record["case_dir"]) / ".abeval-final-response.txt"
++        if response.is_file() and not response.is_symlink():
++            parts.append(f"\n### Final assistant response\n\n{response.read_text(encoding='utf-8')}\n")
+     for path, content in sorted(files.items()):
+         if isinstance(content, dict) and content.get("_binary"):
+             parts.append(f"\n### {path}\n\n<binary: {content.get('name', '?')}>\n")
+@@ -4537,7 +4591,7 @@ def _check_pairwise_verdict(data, model):
  
  
  def _call_judge(backend, client, system_prompt, user_message, model,
@@ -541,7 +564,7 @@ index 9eac520..a808898 100644
      """Run one pairwise comparison, dispatching on the resolved judge backend so
      an OpenAI (or OpenAI-compatible / OpenRouter) model can judge alongside
      Anthropic. `verdict` is the spec 015 policy; `openai_kwargs`
-@@ -4547,11 +4595,12 @@ def _call_judge(backend, client, system_prompt, user_message, model,
+@@ -4547,11 +4601,12 @@ def _call_judge(backend, client, system_prompt, user_message, model,
          return _call_pairwise_openai(client, system_prompt, user_message, model,
                                       max_tokens=max_tokens, verdict=verdict,
                                       **openai_kwargs)
@@ -555,7 +578,7 @@ index 9eac520..a808898 100644
          usage = _usage_from_anthropic_response(response, model)
          if transport == "json_schema":
              try:
-@@ -4560,7 +4609,8 @@ def _call_judge(backend, client, system_prompt, user_message, model,
+@@ -4560,7 +4615,8 @@ def _call_judge(backend, client, system_prompt, user_message, model,
                  # Retry once with a larger budget if the reply was truncated.
                  if exc.error_type == "truncated" and max_tokens < 32768:
                      return _call_judge(backend, client, system_prompt, user_message,
@@ -565,7 +588,7 @@ index 9eac520..a808898 100644
                  raise
              _check_pairwise_verdict(data, model)
              return {**data, "_usage": usage}, None
-@@ -4589,7 +4639,8 @@ def _call_judge(backend, client, system_prompt, user_message, model,
+@@ -4589,7 +4645,8 @@ def _call_judge(backend, client, system_prompt, user_message, model,
          # Retry once with a larger budget if the response was truncated.
          if response.stop_reason == "max_tokens" and max_tokens < 32768:
              return _call_judge(backend, client, system_prompt, user_message, model,
@@ -575,7 +598,47 @@ index 9eac520..a808898 100644
          detail = f"; the verdict is invalid: {invalid}" if invalid else ""
          return None, (f"No submit_comparison tool_use in response "
                        f"(stop_reason={response.stop_reason}){detail}")
-@@ -5100,6 +5151,7 @@ def cmd_pairwise(args):
+@@ -5048,11 +5105,26 @@ def cmd_judges(args):
+         sys.exit(1)
+
+
++def _pairwise_case_ids(*arm_dirs):
++    """Include the cases expected or recorded by either arm, even without outputs."""
++    case_ids = set()
++    for arm_dir in arm_dirs:
++        cases_dir = arm_dir / "cases"
++        if cases_dir.is_dir():
++            case_ids.update(case.name for case in cases_dir.iterdir() if case.is_dir())
++        summary = arm_dir / "summary.yaml"
++        if summary.is_file():
++            data = yaml.safe_load(summary.read_text()) or {}
++            case_ids.update(
++                case_id for case_id in (data.get("per_case") or {})
++                if isinstance(case_id, str) and case_id not in ("", ".", "..") and Path(case_id).name == case_id
++            )
++    return sorted(case_ids)
++
++
+ def cmd_pairwise(args):
+     config = EvalConfig.from_yaml(args.config)
+     runs_dir = _get_runs_dir(config.eval_name())
+-    case_dirs = _get_case_dirs(args.run_id, runs_dir)
+-    case_ids = [d.name for d in case_dirs]
+
+     run_dir = runs_dir / args.run_id
+     baseline_dir = runs_dir / args.baseline
+@@ -5060,6 +5132,10 @@ def cmd_pairwise(args):
+     if not baseline_dir.exists():
+         print(f"Baseline not found: {baseline_dir}", file=sys.stderr)
+         sys.exit(1)
++    case_ids = _pairwise_case_ids(run_dir, baseline_dir)
++    if not case_ids:
++        print("No cases found in either pairwise arm", file=sys.stderr)
++        sys.exit(1)
+
+     # Find pairwise judge config
+     judge_name = args.judge
+@@ -5100,6 +5176,7 @@ def cmd_pairwise(args):
              provider_options=(pairwise_jc.provider_options
                                if pairwise_jc else None),
              verdict=(pairwise_jc.verdict or None) if pairwise_jc else None,
@@ -814,7 +877,7 @@ index 7ca9735..c794b2f 100644
      config.models = ModelsConfig(judge="claude-opus-4-8", judge_verdict="tool")
      jc = JudgeConfig(name="j", llm_rubric="Response is helpful")
 diff --git a/tests/test_pairwise_providers.py b/tests/test_pairwise_providers.py
-index 6001cf7..efad4a8 100644
+index 6001cf7..a89915d 100644
 --- a/tests/test_pairwise_providers.py
 +++ b/tests/test_pairwise_providers.py
 @@ -7,6 +7,7 @@ hand the raw prefixed id to the Anthropic Messages API.
@@ -825,7 +888,7 @@ index 6001cf7..efad4a8 100644
  from pathlib import Path
  
  import pytest
-@@ -101,6 +102,23 @@ def _run_one_comparison(model, *, openai_raises=False, anthropic_raises=False):
+@@ -101,6 +102,69 @@ def _run_one_comparison(model, *, openai_raises=False, anthropic_raises=False):
      return result, captured
  
  
@@ -846,10 +909,56 @@ index 6001cf7..efad4a8 100644
 +    assert ba[3].index("second") < ba[3].index("first")
 +
 +
++def test_comparison_swaps_each_final_response_with_its_artifacts(tmp_path):
++    config = EvalConfig(name="example", skill="example")
++    records = []
++    for arm in ("first", "second"):
++        case = tmp_path / arm
++        case.mkdir()
++        (case / ".abeval-final-response.txt").write_text(f"{arm} response")
++        records.append({"case_dir": str(case), "files": {"output/report.md": f"{arm} artifact"}})
++    with patch("score.load_case_record", side_effect=records), \
++            patch("score._get_anthropic_client", return_value=object()), \
++            patch("score._call_judge", return_value=({"preferred": "tie"}, None)) as judge:
++        score.compare_runs(Path("a"), Path("b"), config, ["case-1"], model="anthropic:/test")
++
++    for call, order in zip(judge.call_args_list, (("first", "second"), ("second", "first")), strict=True):
++        assert "first response" not in call.args[2] and "second response" not in call.args[2]
++        left, right = call.args[3].split("## Output B")
++        assert f"{order[0]} response" in left and f"{order[0]} artifact" in left
++        assert f"{order[1]} response" in right and f"{order[1]} artifact" in right
++
++
++def test_pairwise_cli_counts_case_with_missing_artifacts(tmp_path, monkeypatch):
++    config_path = tmp_path / "eval.yaml"
++    config_path.write_text("name: test\nmodels: {judge: 'anthropic:/test'}\noutputs: [{path: output}]\n")
++    for name in ("treatment", "control"):
++        arm = tmp_path / name
++        case = arm / "cases" / "has-artifacts" / "output"
++        case.mkdir(parents=True)
++        (case / "report.md").write_text("artifact")
++        (arm / "summary.yaml").write_text("per_case: {has-artifacts: {}, missing-artifacts: {}}\n")
++    control_case = tmp_path / "control" / "cases" / "missing-artifacts" / "output"
++    control_case.mkdir(parents=True)
++    (control_case / "report.md").write_text("artifact")
++    monkeypatch.setattr(score, "_get_runs_dir", lambda *_: tmp_path)
++    with patch("score._get_anthropic_client", return_value=object()), \
++            patch("score._call_judge", return_value=({"preferred": "tie"}, None)) as judge, \
++            patch("score._merge_summary") as save:
++        score.cmd_pairwise(SimpleNamespace(config=config_path, run_id="treatment", baseline="control",
++                                          judge=None, model=None, prompt_file=None))
++
++    result = save.call_args.args[2]
++    assert result["cases_compared"] == 2 and result["ties"] == 1 and result["errors"] == 1
++    assert judge.call_count == 2  # Only the case with both arms goes to the judge.
++    by_case = {row["case_id"]: row for row in result["per_case"]}
++    assert by_case["missing-artifacts"]["winner"] == "error"
++
++
  def test_compare_runs_openai_backend_strips_prefix():
      result, captured = _run_one_comparison("openai:/gpt-4o", anthropic_raises=True)
      assert "error" not in result
-@@ -284,7 +302,7 @@ def test_call_judge_anthropic_attaches_the_usage_record():
+@@ -284,7 +348,7 @@ def test_call_judge_anthropic_attaches_the_usage_record():
      response = SimpleNamespace(id="msg_pw", model="claude-opus-4-8", content=[block],
                                 stop_reason="tool_use",
                                 usage=SimpleNamespace(input_tokens=30, output_tokens=3))
@@ -858,7 +967,7 @@ index 6001cf7..efad4a8 100644
      verdict, err = score._call_judge("anthropic", client, "sys", "msg", "claude-opus-4-8",
                                       verdict="tool")
      assert err is None and verdict["preferred"] == "B"
-@@ -376,17 +394,13 @@ def test_pairwise_openai_doubles_the_budget_when_structured_output_is_cut_off():
+@@ -376,17 +440,13 @@ def test_pairwise_openai_doubles_the_budget_when_structured_output_is_cut_off():
  
  
  def test_pairwise_anthropic_structured_output_and_fallback():
@@ -878,7 +987,7 @@ index 6001cf7..efad4a8 100644
      verdict, err = score._call_judge("anthropic", client, "sys", "msg", "claude-opus-5-5")
      assert err is None and verdict["preferred"] == "B"
      assert verdict["_usage"]["prompt_tokens"] == 30
-@@ -445,7 +459,12 @@ def _anthropic_scripted(*script):
+@@ -445,7 +505,12 @@ def _anthropic_scripted(*script):
              raise step
          return step
  
@@ -892,7 +1001,7 @@ index 6001cf7..efad4a8 100644
      client.calls = calls
      return client
  
-@@ -587,6 +606,47 @@ def test_pairwise_anthropic_invalid_text_verdict_still_takes_the_truncation_retr
+@@ -587,6 +652,47 @@ def test_pairwise_anthropic_invalid_text_verdict_still_takes_the_truncation_retr
      assert client.calls[1]["max_tokens"] == 2048
  
  

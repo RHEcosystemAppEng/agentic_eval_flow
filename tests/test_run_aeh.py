@@ -75,6 +75,63 @@ class TestMaterializeAehCaseOutputs:
         assert n == 1
         assert (out / "cases" / "case-001" / "output" / "out.txt").read_text() == "x"
 
+    def test_preserves_expected_cases_and_copies_only_claude_final_response(self, tmp_path: Path):
+        config = tmp_path / "eval.yaml"
+        config.write_text("outputs: [{path: output}]\n")
+        tasks = tmp_path / "tasks"
+        for case in ("case__full-name", "no-trial"):
+            task = tasks / case
+            task.mkdir(parents=True)
+            (task / "task.toml").touch()
+        jobs = tmp_path / "jobs"
+        trial = jobs / "job-1" / "case__short__XyZ"
+        agent = trial / "agent"
+        agent.mkdir(parents=True)
+        (trial / "result.json").write_text('{"task_name":"suite/case__full-name"}')
+        (agent / "claude-code.txt").write_text(
+            'malformed line\n'
+            '{"type":"user","message":"prompt text"}\n'
+            '{"type":"assistant","message":"intermediate text"}\n'
+            '{"type":"result","result":"WARNING: required CR is missing."}\n'
+        )
+
+        out = tmp_path / "run-out"
+        assert materialize_aeh_case_outputs(config, out, jobs, tasks) == 0
+        cases = out / "cases"
+        assert sorted(case.name for case in cases.iterdir()) == ["case__full-name", "no-trial"]
+        assert (cases / "case__full-name" / ".abeval-final-response.txt").read_text() == (
+            "WARNING: required CR is missing.\n"
+        )
+        assert not list((cases / "no-trial").iterdir())
+
+    def test_copies_last_codex_message_and_clears_replaced_evidence(self, tmp_path: Path):
+        config = tmp_path / "eval.yaml"
+        config.write_text("outputs: [{path: output}]\n")
+        jobs = tmp_path / "jobs"
+        trial = jobs / "job-1" / "case-a__XyZ"
+        agent = trial / "agent"
+        agent.mkdir(parents=True)
+        (trial / "result.json").write_text("{}")
+        transcript = agent / "codex.txt"
+        transcript.write_text(
+            '{"type":"item.completed","item":{"type":"agent_message","text":"Working"}}\n'
+            '{"type":"item.completed","item":{"type":"command_execution","output":"tool output"}}\n'
+            '{"type":"item.completed","item":{"type":"agent_message","text":"Done"}}\n'
+        )
+        out = tmp_path / "run-out"
+        case = out / "cases" / "case-a"
+        stale_output = case / "output"
+        stale_output.mkdir(parents=True)
+        (stale_output / "stale.yaml").touch()
+
+        materialize_aeh_case_outputs(config, out, jobs)
+        assert (case / ".abeval-final-response.txt").read_text() == "Done\n"
+        assert not stale_output.exists()
+
+        transcript.unlink()
+        materialize_aeh_case_outputs(config, out, jobs)
+        assert not (case / ".abeval-final-response.txt").exists()
+
 
 class TestHarborRunner:
     """Test HarborRunner execution."""
