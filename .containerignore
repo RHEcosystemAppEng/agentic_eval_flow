@@ -1,0 +1,11 @@
+**
+!Containerfile
+!pyproject.toml
+!uv.lock
+!README.md
+!abevalflow/
+!abevalflow/**
+!examples/
+!examples/lightspeed/
+!examples/lightspeed/legacy-dataset.json
+**/__pycache__/

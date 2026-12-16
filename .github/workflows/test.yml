@@ -7,44 +7,28 @@ on:
 
 jobs:
   test:
-    name: test
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
-      - name: Set up Python
-        uses: actions/setup-python@v5
+      - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
 
-      - name: Install dependencies
+      - name: Install test dependencies
+        run: python -m pip install '.[dev]'
+
+      - name: Lint and test
         run: |
-          python -m pip install --upgrade pip
-          pip install -e ".[dev]"
+          ruff check abevalflow tests
+          ruff format --check abevalflow tests
+          python -m pytest
 
-      - name: Run linter (ruff)
+      - name: Verify the installed wheel outside the checkout
         run: |
-          ruff check abevalflow/ scripts/ tests/
-          ruff format --check abevalflow/ scripts/ tests/
-
-      - name: Run tests
-        run: pytest tests/ -v --tb=short --ignore=tests/test_mlflow_observer.py
-
-  test-observability:
-    name: test (observability)
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-
-      - name: Install dependencies
-        run: |
-          python -m pip install --upgrade pip
-          pip install -e ".[dev,observability]"
-
-      - name: Run MLflow observer tests
-        run: pytest tests/test_mlflow_observer.py -v --tb=short
+          python -m pip wheel --no-deps --wheel-dir "$RUNNER_TEMP/wheels" .
+          python -m venv "$RUNNER_TEMP/eval"
+          "$RUNNER_TEMP/eval/bin/python" -m pip install "$RUNNER_TEMP"/wheels/abevalflow-*.whl
+          cd "$RUNNER_TEMP"
+          "$RUNNER_TEMP/eval/bin/abeval" --version
+          "$RUNNER_TEMP/eval/bin/abeval" evaluate --help

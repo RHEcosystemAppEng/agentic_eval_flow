@@ -1,36 +1,12 @@
-# Virtual environment
 .venv/
-
-# IDE
-.idea/
-.vscode/
-
-# AI agent config (project-local, not shared)
-.cursor/
-.claude/
-
-# Review and planning working documents (not deliverables)
-Docs/plan_suggestions/
-Docs/commit_reviews/
-Docs/plan_reviews/
-Docs/ab_testing_generalization_plan.md
-
-# Python
+.pytest_cache/
+.ruff_cache/
 __pycache__/
-*.pyc
-*.pyo
+*.py[cod]
 *.egg-info/
-dist/
 build/
+dist/
 
-# Environment
 .env
 .env.*
-
-# OS
 .DS_Store
-Thumbs.db
-
-# Temp files
-.tmp-jira-comment.txt
-test-fact.json

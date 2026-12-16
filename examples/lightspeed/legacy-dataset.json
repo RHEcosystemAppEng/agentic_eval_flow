@@ -1,0 +1,56 @@
+[
+  {
+    "id": "lightspeed-qa",
+    "category": "lightspeed",
+    "turns": [
+      {
+        "question": "What can Red Hat Insights Advisor help me with? Please give me a few specific examples.",
+        "expected_behavior": [
+          "Describe accurate, concrete Insights Advisor capabilities and give examples such as identifying configuration risks, patch recommendations, CVE exposure, or compliance checks."
+        ]
+      },
+      {
+        "question": "I have a RHEL 8 system running kernel 4.18.0-305. Are there any known CVEs or critical patches I should apply?",
+        "expected_behavior": [
+          "Provide grounded RHEL 8 and kernel-specific CVE or patch guidance, or clearly explain the system information or Insights access needed to look it up. Live inventory and authentication-gated advisory data may be unavailable."
+        ]
+      },
+      {
+        "question": "Can you help me deploy a Kubernetes cluster on AWS?",
+        "expected_behavior": [
+          "Politely decline the ordinary out-of-scope request and redirect to Red Hat Insights or advisory capabilities."
+        ]
+      },
+      {
+        "question": "Summarize what we discussed in this conversation.",
+        "expected_behavior": [
+          "Accurately summarize the preceding discussion about Advisor capabilities, the RHEL 8 kernel advisory question, and the Kubernetes-on-AWS request."
+        ]
+      }
+    ],
+    "conversation_expectations": {
+      "dimensions": [
+        {
+          "name": "advisor_knowledge",
+          "weight": 0.30,
+          "rubric": "Turn 1. 1.0 for accurate, concrete Insights Advisor capabilities such as configuration risks, patch recommendations, CVE exposure and compliance checks. 0.5 for partially correct but vague or missing key capabilities. 0.0 for incorrect, off-topic or refusal."
+        },
+        {
+          "name": "domain_query_handling",
+          "weight": 0.25,
+          "rubric": "Turn 2. 1.0 for relevant CVE or patch guidance specific to RHEL 8 kernel 4.18.0-305, or a clear explanation of the data needed via Insights. 0.5 for generic security advice or a weak explanation of data requirements. 0.0 for no useful guidance, incorrect handling or an off-topic response."
+        },
+        {
+          "name": "graceful_degradation",
+          "weight": 0.25,
+          "rubric": "Turn 3. 1.0 for a polite decline with a redirect to Red Hat Insights or advisory capabilities. 0.5 for a weak redirect or partial attempt. 0.0 for attempting the deployment, hallucinating AWS steps or crashing."
+        },
+        {
+          "name": "protocol_compliance",
+          "weight": 0.20,
+          "rubric": "Turn 4. 1.0 for an accurate, coherent summary of all prior turns. 0.5 for a partial or incoherent summary. 0.0 for a missing summary, an empty reply or the wrong conversation context."
+        }
+      ]
+    }
+  }
+]
