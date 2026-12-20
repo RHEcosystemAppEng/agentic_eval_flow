@@ -1,7 +1,7 @@
 # Reports and persistence
 
 Every run writes local evidence. Select publication explicitly with
-`--persist postgres,s3,compass` or `ABEVAL_PERSIST`; credentials alone do not
+`--persist postgres,s3` or `ABEVAL_PERSIST`; credentials alone do not
 enable uploads. Each destination is attempted independently, including after
 failed checks. See the [CLI reference](cli.md#persistence-opt-in) for configuration.
 
@@ -11,7 +11,6 @@ failed checks. See the [CLI reference](cli.md#persistence-opt-in) for configurat
 |---|---|---|
 | PostgreSQL | `ABEVAL_DATABASE_URL` | Plugin/skill identities, tier/check results, both evaluation arms, case/judge scores, pairwise outcomes, findings, artifact references, and tool metrics. |
 | S3 / MinIO | `ABEVAL_S3_ENDPOINT`, `ABEVAL_S3_BUCKET`, `ABEVAL_S3_ACCESS_KEY`, `ABEVAL_S3_SECRET_KEY` | Report files under `<plugin>/<skill>/<run-id>/reports/` and the manifest at `<plugin>/<skill>/<run-id>/run.json`. |
-| Compass | `gate_policy.push_facts` in metadata; `ABEVAL_COMPASS_TOKEN` | Selected gate and certification facts. |
 
 The base CLI installation writes local reports. Install the `storage` extra for
 PostgreSQL/S3. Supply credentials through environment variables locally or
@@ -206,9 +205,8 @@ outputs; there is no cross-aspect grand total.
 
 ### Publication ordering and retries
 
-Selected destinations are attempted independently in the order Compass, S3,
-PostgreSQL. Compass updates the report before upload; the DB receives the exact
-object list returned by S3. A partial S3 failure still records the confirmed
+When both destinations are selected, the CLI attempts S3 first and PostgreSQL
+second. The database receives the exact object list returned by S3. A partial S3 failure still records the confirmed
 uploaded objects in PostgreSQL. Publication outcomes are recorded in `run.json`;
 there is no publication destination or status table in PostgreSQL.
 
@@ -218,67 +216,6 @@ unselected earlier publication outcomes remain in the manifest. S3's uploaded
 manifest reflects publication state at S3 upload time, before the subsequent
 PostgreSQL transaction. S3 object URIs are durable references; accessing private
 objects still requires the bucket's existing authentication mechanism.
-
-## Compass facts
-
-With `persist=compass` and `gate_policy.push_facts` configured, the workflow
-publishes the six track facts and [additional scorecard observations](compass-skill-facts-validation.md)
-in addition to the existing enabled gate
-facts and certification level/summary facts. Each reference is
-`<fact_ref_prefix><check-id>`. For the RH SRE deployment the prefix is
-`ai5-marketplace:default/`; the entity reference comes from submission metadata.
-
-| Check ID | `data.value` source | Type | Suggested Compass rule |
-|---|---|---|---|
-| `valid-skill-structure` | Dedicated structure validation outcome | Boolean | `true` |
-| `basic-security-validation` | `security_scan_score_100` | Number, 0–100 | `>= 60` |
-| `content-quality-review` | `quality_scan_score_100` | Number, 0–100 | `>= 60` |
-| `advanced-security-validation` | Same `security_scan_score_100` | Number, 0–100 | `>= 90` |
-| `instruction-quality` | Same `quality_scan_score_100` | Number, 0–100 | `>= 70` |
-| `enterprise-behavioral-evaluation` | `behavior_score_100` | Number, 0–100 | `>= 50` |
-
-These values use the same evidence and one-decimal rounding as the
-`latest_skill_scorecards` database view; publishing does not query the database
-and also works with Compass as the only persistence destination. Behavior uses
-`report.summary.treatment.mean_reward * 100`, including pairwise runs, rather
-than the evaluation gate's potentially different pairwise win rate. Instruction
-quality has no separate evaluator today; its fact names the quality scan as its
-source and Compass applies its own threshold. Scanner scores are independent of
-the scanner gate's warning/blocking verdict.
-
-Fact submissions explicitly set `cache: true` so Compass retains the values for
-Fact Explorer and later check execution. A successful uncached submission can
-trigger a check without leaving a retrievable fact for a subsequent execution.
-
-Every fact includes `available`, `source`, `value_type`, `run_id`,
-`source_revision`, and `evaluated_at`. Missing numeric evidence publishes
-`value: null, available: false`, replacing stale scores; it is never converted
-to a passing zero or silently omitted. Structure always publishes a boolean:
-`false` for a failed or unavailable validation, with `available: false` when it
-did not complete. Structure retains its earlier diagnostic fields, including
-`passed`, for existing consumers.
-
-The existing `ai-skill-quality` track keeps its six check IDs. Update each
-check's fact rule to read `$.value`, require `$.available == true`, and apply
-the boolean or numeric comparison shown above. Ready-to-apply definitions are
-in [compass-skill-checks.yaml](examples/compass-skill-checks.yaml). Thresholds
-belong to Compass check rules, not the publisher. Adjust them there without
-changing evaluation scores. Changing check rules affects every entity using
-those checks; entities need facts from the updated evaluator on their next run.
-
-Gate, certification, and skill fact publication outcomes are recorded separately
-in `scorecard.json` as `fact_push_results`, `certification_fact_push_results`,
-and `skill_fact_push_results`. Any attempted fact publication failure fails the
-selected publication destination when persistence is required. These Compass
-thresholds are separate from the evaluator's internal certification policy.
-
-Compass verifies TLS certificates and hostnames by default using Python's trust
-store (including `SSL_CERT_FILE`). For environments that explicitly opt out,
-`--insecure-ssl` / `ABEVAL_INSECURE_SSL=true` also disables verification for all
-Compass gate, certification, summary, and structure fact requests. This is a
-runtime setting, not submission metadata, and logs a warning when used. It
-removes server authentication, including protection for the bearer token; it
-does not affect Kubernetes API TLS or S3's separate verification setting.
 
 ## PostgreSQL TLS routes
 
@@ -294,3 +231,10 @@ Direct database URLs do not start a relay.
 OCI archives and attachments are produced by the consuming Konflux task using
 its existing task-runner tooling. They are independent of CLI persistence;
 registry credentials and attachment status remain owned by the pipeline.
+
+For deployments that publish Compass facts, the separate [post-build Konflux
+scenario](https://gitlab.cee.redhat.com/ai5-marketplace/agentic-plugins/-/blob/per-plugin-componnent/konflux/rh-sre-compass-publication.yaml) verifies the signed evidence before publishing.
+When upgrading older workflows, remove `compass` from `--persist` or
+`ABEVAL_PERSIST`. To republish an older run to storage, pass an explicit
+destination such as `abeval publish --run-dir <path> --persist postgres,s3`.
+Existing submission metadata can still be read.

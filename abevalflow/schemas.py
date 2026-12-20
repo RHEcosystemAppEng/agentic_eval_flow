@@ -64,18 +64,7 @@ class CombinationMode(StrEnum):
 
 
 class PushFactsConfig(BaseModel):
-    """Configuration for pushing gate results to Compass Facts API.
-
-    When endpoint is set, gates with push_fact=True will POST their
-    results as Soundcheck facts after evaluation completes.
-
-    Example:
-        push_facts:
-          endpoint: https://compass.stage.redhat.com/api/soundcheck/facts/
-          entity_ref: component:default/abevalflow
-          fact_ref_prefix: catalog:default/abevalflow_
-          bearer_token: ${COMPASS_API_TOKEN}  # from env/secret
-    """
+    """Read legacy Compass publication settings from older submissions and reports."""
 
     endpoint: str = Field(
         description="Compass Facts API URL",
@@ -89,11 +78,7 @@ class PushFactsConfig(BaseModel):
     )
     bearer_token: str | None = Field(
         default=None,
-        description=(
-            "Bearer token for Compass API authentication. "
-            "Can use environment variable substitution (e.g. ${COMPASS_API_TOKEN}). "
-            "When set, an Authorization: Bearer header is sent with each request."
-        ),
+        description="Legacy credential field. The evaluator does not use it.",
     )
 
 
@@ -124,7 +109,7 @@ class GatePolicyItem(BaseModel):
     )
     push_fact: bool = Field(
         default=False,
-        description="Push gate result to Compass Facts API (requires push_facts config)",
+        description="Legacy publication flag retained for older submissions",
     )
 
 
@@ -144,18 +129,12 @@ class GatePolicy(BaseModel):
         gate_policy:
           default_mode: warn
           combination: all_pass
-          push_facts:
-            endpoint: https://compass.stage.redhat.com/api/soundcheck/facts/
-            entity_ref: component:default/abevalflow
-            bearer_token: ${COMPASS_API_TOKEN}
           gates:
             evaluation:   # category name (auto-selects engine based on eval-engine param)
               mode: block
               threshold: 0.0
-              push_fact: true
             security:     # category name (uses cisco scanner)
               mode: block
-              push_fact: true
             quality:      # category name (uses llm-review)
               mode: warn
               threshold: 0.6
@@ -171,7 +150,7 @@ class GatePolicy(BaseModel):
     )
     push_facts: PushFactsConfig | None = Field(
         default=None,
-        description="Compass Facts API configuration. None disables fact pushing.",
+        description="Legacy Compass settings retained for older submissions and reports.",
     )
     gates: dict[str, GatePolicyItem] = Field(
         default_factory=dict,
@@ -188,17 +167,6 @@ class GatePolicy(BaseModel):
         """Check if a gate is enabled (not disabled)."""
         policy = self.get_gate_policy(gate_name)
         return policy.mode != GateMode.DISABLED
-
-    def should_push_fact(self, gate_name: str) -> bool:
-        """Check if a gate should push its result to Compass."""
-        if self.push_facts is None:
-            return False
-        policy = self.get_gate_policy(gate_name)
-        return policy.push_fact
-
-    def get_gates_with_push_fact(self) -> list[str]:
-        """Return list of gate names configured to push facts."""
-        return [name for name, policy in self.gates.items() if policy.push_fact]
 
 
 class OperationalLimits(BaseModel):

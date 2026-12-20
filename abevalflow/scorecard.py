@@ -69,7 +69,7 @@ class Scorecard(BaseModel):
 
     fact_push_results: list[FactPushResult] = Field(
         default_factory=list,
-        description="Results of pushing gate facts to Compass (empty if disabled)",
+        description="Legacy Compass publication receipts for gate facts",
     )
 
     certification: CertificationResult | None = Field(
@@ -79,12 +79,12 @@ class Scorecard(BaseModel):
 
     certification_fact_push_results: list[CertificationFactPushResult] = Field(
         default_factory=list,
-        description="Results of pushing certification facts to Compass",
+        description="Legacy Compass publication receipts for certification facts",
     )
 
     skill_fact_push_results: list[CertificationFactPushResult] = Field(
         default_factory=list,
-        description="Publication outcomes for the six Compass AI Skill Validation facts",
+        description="Legacy Compass publication receipts for skill facts",
     )
 
     @computed_field

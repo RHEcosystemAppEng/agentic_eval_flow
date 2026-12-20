@@ -270,9 +270,9 @@ and S3 artifact references. It requires a fresh database and a full source commi
 SHA. Latest-per-skill views provide plugin summaries and score drill-down; see
 [the evidence schema and query examples](Docs/persistence.md#postgresql-evidence-schema-v2).
 Retries update a run without duplicating it. S3 stores reports and the run manifest
-under `<plugin>/<skill>/<run-id>/`; source copies and kubeconfigs are excluded. Compass publishes the facts selected in metadata.
-OCI evidence attachment is handled by the consuming CI pipeline using its
-existing Konflux tooling. The CLI publishes to PostgreSQL, S3, and Compass.
+under `<plugin>/<skill>/<run-id>/`; source copies and kubeconfigs are excluded.
+Konflux attaches OCI evidence. A separate post-build scenario verifies that
+evidence before publishing facts to Compass. [Konflux evidence handoff](Docs/konflux-integration-guide.md#from-a-prepared-package-to-signed-evidence)
 
 The CLI writes structured JSON to stdout and execution diagnostics to stderr.
 

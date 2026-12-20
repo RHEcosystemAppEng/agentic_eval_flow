@@ -34,16 +34,16 @@ image with `--trial-image`. For local Podman/Docker scanning, set
 `--security-image` and `--quality-image` to your published evaluation image;
 both flags can use the same reference. No scanner image is selected implicitly.
 
-## Telco v5.1 runtime pins
+## Telco v5.2 runtime pins
 
-Both `rh-telco` PipelineRuns on `ai-sandbox` branch `fix/rh-telco-v5.1-streaming-digest` use the following references at commit `e40de6604ff565614c183d2e968da3c7c737693d`. Each row identifies the repository, tag and immutable manifest digest. [Pull request invocation](https://github.com/nemerna/ai-sandbox/blob/e40de6604ff565614c183d2e968da3c7c737693d/.tekton/rh-telco-pull_request.yaml) · [Push invocation](https://github.com/nemerna/ai-sandbox/blob/e40de6604ff565614c183d2e968da3c7c737693d/.tekton/rh-telco-push.yaml)
+Both `rh-telco` PipelineRuns on `ai-sandbox` use the following references at commit `9aaa69898020dadbc1a0c7dda5f2c2375b85f74b`. Each row identifies the repository, tag and immutable manifest digest. [Pull request invocation](https://github.com/openshift-kni/ai-sandbox/blob/9aaa69898020dadbc1a0c7dda5f2c2375b85f74b/.tekton/rh-telco-pull_request.yaml) · [Push invocation](https://github.com/openshift-kni/ai-sandbox/blob/9aaa69898020dadbc1a0c7dda5f2c2375b85f74b/.tekton/rh-telco-push.yaml)
 
 | Pipeline parameter | Image reference |
 |---|---|
-| `evaluation-image` | `quay.io/ecosystem-appeng/agent-eval-harness:v5.1-runner@sha256:2ad555cf14f959f160f74b69ea6450c51b161c656814f447025f308d8600e9e5` |
-| `trial-image` | `quay.io/ecosystem-appeng/agent-eval-harness:v5.1-trial@sha256:63f467d1d63ad827abe2dd19da59c5af6e4a2af8e9235be6b154bb92dddf2249` |
+| `evaluation-image` | `quay.io/ecosystem-appeng/agent-eval-harness:v5.2-runner@sha256:5f02a073a08fed87a7293d418d2f066686937d25a92beed8bc63d5ca156be584` |
+| `trial-image` | `quay.io/ecosystem-appeng/agent-eval-harness:v5.2-trial@sha256:a7c77f9ee17ba5ab0424308bc531b79804c81e99c189ac3c0b72902232804b65` |
 
-`v5.1` is the image release tag prefix. The Python distribution `abevalflow` in the runner's release source is version `0.7.1`. Run `abeval --version` inside the pinned runner to inspect the installed CLI. Both images use AEH `v1.57.1` with the packaged judge backport. The runner orchestrates Harbor trials and the final comparison. The trial image executes the agent and per-case verifier. [Package metadata](../pyproject.toml) · [Telco model and tier settings](konflux-integration-guide.md)
+`v5.2` identifies the published images. These pins identify the Telco rollout referenced above. Build a new runner to pick up later CLI changes. Run `abeval --version` inside the pinned runner to inspect the installed CLI. Both images use AEH `v1.57.1` with the packaged judge backport. The runner orchestrates Harbor trials and the final comparison. The trial image executes the agent and per-case verifier. [Package metadata](../pyproject.toml) · [Telco model and tier settings](konflux-integration-guide.md)
 
 When rolling out a replacement, give the team maintaining the source PipelineRuns both full image references. Coordinate approval of the corresponding evaluator and trial digests with the managed policy owners. [Managed producer contract](https://gitlab.cee.redhat.com/ai5-marketplace/plugin-pipeline/-/blob/per-plugin-componnent/docs/CONSUMER-CONTRACT.md)
 
@@ -52,8 +52,7 @@ When rolling out a replacement, give the team maintaining the source PipelineRun
 Release `v1.0.6-runner` contains CLI `0.5.1` with the consolidated HTML report.
 It uses the existing `v1.0.2-trial` image.
 
-Release `v1.0.5-runner` adds explicit score breakdowns, absolute treatment reward
-gates, and Compass publishing through the existing opt-in TLS verification bypass.
+Release `v1.0.5-runner` added explicit score breakdowns and absolute treatment reward gates.
 It uses the existing `v1.0.2-trial` image.
 
 Release `v1.0.4-runner` contains CLI `0.5.0`, including PostgreSQL evidence schema

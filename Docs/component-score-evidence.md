@@ -69,7 +69,7 @@ using the platform's configured
 The build verifier checks the report hash and package identity and compares the
 inline values with the detailed observations before signing. Conforma verifies
 provenance and uses the inline values for market decisions. The Compass publisher
-also verifies the report before using the detailed observations.
+also verifies the report before using the detailed observations. [Scorecard observation mapping](compass-skill-facts-validation.md)
 
 The producer uses compact JSON and checks a portable
 [task-result size budget](https://tekton.dev/docs/installation/additional-configs/#enabling-larger-results-using-sidecar-logs).

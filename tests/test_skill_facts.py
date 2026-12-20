@@ -1,8 +1,6 @@
 """Compass values agree with persisted scorecards, including pairwise runs."""
 
-import json
 from pathlib import Path
-from unittest.mock import MagicMock, patch
 
 import pytest
 import yaml
@@ -33,22 +31,17 @@ def inputs(config):
     return card, report
 
 
-def test_publication_matches_database_scores_and_not_pairwise_gate(pipeline_evidence):
+def test_evidence_matches_database_scores_and_not_pairwise_gate(pipeline_evidence):
     config, result, url = pipeline_evidence
-    card, _ = inputs(config)
+    card, report = inputs(config)
     card.gates[0].score = 0.7355
     card.gates[1].score = 0.75655
     card.certification = compute_certification(gates=card.gates)
     write_json(config.output / "reports/scorecard.json", card.model_dump(mode="json"))
-    config.persist = ("compass", "postgres")
+    config.persist = ("postgres",)
     config = type(config).model_validate(config.model_dump() | {"database_url": url})
-    response = MagicMock()
-    response.__enter__.return_value.status = 200
-    with patch("abevalflow.compass_facts.urllib.request.urlopen", return_value=response) as request:
-        outcomes = publish(config, result)
-    assert all(s.status == "completed" for s in outcomes)
-    facts = [json.loads(call.args[0].data)["facts"][0] for call in request.call_args_list]
-    assert all(json.loads(call.args[0].data)["cache"] is True for call in request.call_args_list)
+    assert [s.status for s in publish(config, result)] == ["completed"]
+    facts = build_skill_facts(card, result, report)
     by_id = {f["factRef"].split("/")[-1]: f for f in facts}
     with create_engine(url).connect() as conn:
         row = conn.execute(text("SELECT * FROM latest_skill_scorecards")).mappings().one()
@@ -70,10 +63,6 @@ def test_publication_matches_database_scores_and_not_pairwise_gate(pipeline_evid
     structure = by_id["valid-skill-structure"]["data"]
     assert structure["value"] is True
     assert sum(f["factRef"].endswith("/valid-skill-structure") for f in facts) == 1
-    saved = json.loads((config.output / "reports/scorecard.json").read_text())
-    assert len(saved["skill_fact_push_results"]) == 22
-    assert all(r["success"] for r in saved["skill_fact_push_results"])
-    assert len(saved["certification_fact_push_results"]) == 4
 
 
 def test_missing_evidence_clears_values_instead_of_reusing_old_scores(pipeline_evidence):
@@ -133,27 +122,6 @@ def test_compass_rule_refs_and_paths_resolve_against_published_facts(pipeline_ev
 @pytest.mark.parametrize("value, expected", [(0, 0), (1, 100), (0.7345, 73.5), (None, None)])
 def test_numeric_rounding_matches_database_convention(value, expected):
     assert score_100(value) == expected
-
-
-def test_skill_fact_failure_fails_publication(pipeline_evidence):
-    config, result, _ = pipeline_evidence
-    card, _ = inputs(config)
-    write_json(config.output / "reports/scorecard.json", card.model_dump(mode="json"))
-    config.persist = ("compass",)
-
-    def respond(request, **kwargs):
-        response = MagicMock()
-        fact = json.loads(request.data)["facts"][0]
-        response.__enter__.return_value.status = 503 if fact["factRef"].endswith("/instruction-quality") else 200
-        return response
-
-    with patch("abevalflow.compass_facts.urllib.request.urlopen", side_effect=respond):
-        outcomes = publish(config, result)
-    assert outcomes[0].status == "error"
-    saved = json.loads((config.output / "reports/scorecard.json").read_text())
-    assert len(saved["skill_fact_push_results"]) == 22
-    assert next(r for r in saved["skill_fact_push_results"] if r["level"] == "instruction-quality")["success"] is False
-    assert "instruction-quality" in outcomes[0].reason
 
 
 def test_scorecard_facts_use_specific_tier1_evidence(pipeline_evidence):

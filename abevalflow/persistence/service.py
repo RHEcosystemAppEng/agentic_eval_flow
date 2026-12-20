@@ -7,7 +7,7 @@ import io
 import mimetypes
 from urllib.parse import urlparse
 
-from abevalflow.config.runtime import RuntimeConfig
+from abevalflow.config.runtime import RuntimeConfig, parse_destinations
 from abevalflow.results.diagnostics import EvidenceError, exception_reason
 from abevalflow.results.run import RunResult, StepResult, write_json
 
@@ -21,8 +21,9 @@ class S3UploadError(RuntimeError):
 
 
 def publish(config: RuntimeConfig, result: RunResult) -> list[StepResult]:
-    """Attempt all selected destinations. Publish modified reports and S3 objects before the DB snapshot."""
-    order = {"compass": 0, "s3": 1, "postgres": 2}
+    """Attempt all selected destinations. Upload S3 artifacts before the database snapshot."""
+    destinations = parse_destinations(",".join(config.persist))
+    order = {"s3": 0, "postgres": 1}
     outcomes = {step.name: step for step in result.publication}
     # Preserve previous, unselected destinations during a targeted publication retry.
     names = list(dict.fromkeys([*config.persist, *outcomes]))
@@ -32,7 +33,7 @@ def publish(config: RuntimeConfig, result: RunResult) -> list[StepResult]:
         result.publication = [outcomes[name] for name in names if name in outcomes]
         write_json(config.output / "run.json", result.model_dump(mode="json"))
 
-    for destination in sorted(config.persist, key=lambda d: order[d]):
+    for destination in sorted(destinations, key=lambda d: order[d]):
         try:
             if destination == "postgres":
                 from abevalflow.persistence.database import database_connection
@@ -49,47 +50,6 @@ def publish(config: RuntimeConfig, result: RunResult) -> list[StepResult]:
                 details = {}
             elif destination == "s3":
                 details = publish_s3(config, result)
-            elif destination == "compass":
-                from abevalflow.persistence.compass import publish_scorecard
-                from abevalflow.report import AnalysisResult
-                from abevalflow.scorecard import Scorecard
-
-                path = config.output / "reports/scorecard.json"
-                scorecard = Scorecard.model_validate_json(path.read_text())
-                if not scorecard.policy.push_facts:
-                    raise EvidenceError("Compass requires gate_policy.push_facts in submission metadata")
-                if config.metadata and config.metadata.gate_policy and config.metadata.gate_policy.push_facts:
-                    scorecard.policy.push_facts = config.metadata.gate_policy.push_facts.model_copy(deep=True)
-                if config.compass_token:
-                    scorecard.policy.push_facts.bearer_token = config.compass_token.get_secret_value()
-                report_path = config.output / "reports/report.json"
-                report = AnalysisResult.model_validate_json(report_path.read_text()) if report_path.is_file() else None
-                success = publish_scorecard(scorecard, verify_tls=not config.insecure_ssl, result=result, report=report)
-                scorecard.policy.push_facts.bearer_token = "${COMPASS_API_TOKEN}"
-                write_json(path, scorecard.model_dump(mode="json"))
-                if not success:
-                    failed_refs = [
-                        fact.fact_ref
-                        for fact in (
-                            *scorecard.fact_push_results,
-                            *scorecard.certification_fact_push_results,
-                            *scorecard.skill_fact_push_results,
-                        )
-                        if not fact.success
-                    ]
-                    record(
-                        StepResult(
-                            name=destination,
-                            blocking=config.persistence_required,
-                            status="error",
-                            verdict="unavailable",
-                            reason=f"{len(failed_refs)} Compass fact(s) failed: {', '.join(failed_refs[:3])}",
-                            artifacts=[str(path)],
-                            details={"failed_fact_refs": failed_refs},
-                        )
-                    )
-                    continue
-                details = {}
             else:
                 raise ValueError(f"Unsupported persistence destination: {destination}")
             record(StepResult(name=destination, blocking=config.persistence_required, details=details))

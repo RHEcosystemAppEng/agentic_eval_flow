@@ -133,9 +133,15 @@ def test_container_scanning_requires_explicit_images(catalog, runtime, provided)
         resolve_config({**catalog, "scanner_runtime": runtime, **provided}, {})
 
 
-def test_oci_is_not_an_application_persistence_destination(catalog):
-    with pytest.raises(ConfigurationError, match="postgres,s3,compass"):
-        resolve_config({**catalog, "persist": "oci"}, {})
+@pytest.mark.parametrize(("destination", "message"), [("oci", "postgres,s3"), ("compass", "compass-publication")])
+def test_unsupported_application_persistence_destinations(catalog, destination, message):
+    with pytest.raises(ConfigurationError, match=message):
+        resolve_config({**catalog, "persist": destination}, {})
+
+
+def test_compass_persistence_is_rejected_from_environment(catalog):
+    with pytest.raises(ConfigurationError, match="compass-publication"):
+        resolve_config(catalog, {"ABEVAL_PERSIST": "postgres,compass"})
 
 
 def test_plugin_identity_is_recorded_and_checked_against_catalog(catalog):

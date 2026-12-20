@@ -110,10 +110,10 @@ and the retained quality/security report contract.
 <details>
 <summary>Optional Podman/Docker scanning</summary>
 
-For container-isolated Tier 1 scanning, supply images containing the scanner executables. This example uses the Telco v5.1 runner for both. [Runtime pins](images.md#telco-v51-runtime-pins)
+For container-isolated Tier 1 scanning, supply images containing the scanner executables. This example uses the Telco v5.2 runner for both. [Runtime pins](images.md#telco-v52-runtime-pins)
 
 ```sh
-RUNNER_IMAGE=quay.io/ecosystem-appeng/agent-eval-harness:v5.1-runner@sha256:2ad555cf14f959f160f74b69ea6450c51b161c656814f447025f308d8600e9e5
+RUNNER_IMAGE=quay.io/ecosystem-appeng/agent-eval-harness:v5.2-runner@sha256:5f02a073a08fed87a7293d418d2f066686937d25a92beed8bc63d5ca156be584
 abeval run ./pack/skills/my-skill --scanner-runtime podman \
   --security-image "$RUNNER_IMAGE" --quality-image "$RUNNER_IMAGE"
 ```
@@ -135,7 +135,7 @@ abeval run ./pack/skills/my-skill --scanner-runtime podman \
 | `--agent-api-key` | `ABEVAL_AGENT_API_KEY` | Local orchestration credential passed to AEH; does not create a workload Secret. | Optional. |
 | `--judge-base-url` | `ABEVAL_JUDGE_BASE_URL` | Suite-level judge endpoint, including pairwise comparison. | Optional. |
 | `--judge-api-key` | `ABEVAL_JUDGE_API_KEY` | Local suite-level judge credential. | Optional. |
-| `--[no-]insecure-ssl` | `ABEVAL_INSECURE_SSL` | `false`; opt in to the legacy TLS bypass for evaluation HTTP clients, Compass publishing, and the database route. Kubernetes API TLS stays verified; S3 has its own flag. | Optional. |
+| `--[no-]insecure-ssl` | `ABEVAL_INSECURE_SSL` | `false`; opt in to the legacy TLS bypass for evaluation HTTP clients and the database route. Kubernetes API TLS stays verified; S3 has its own flag. | Optional. |
 
 Review, trial execution, and evaluation judging are separate model operations.
 Tier 2 agents and judges need their provider credentials; the endpoint/key flags
@@ -168,7 +168,7 @@ only fixture-backed MCP servers are registered in trials.
 
 | Flag | Environment variable | Default / meaning | Required? |
 |---|---|---|---|
-| `--persist` | `ABEVAL_PERSIST` | Disabled; comma-separated `postgres,s3,compass`. | Optional. |
+| `--persist` | `ABEVAL_PERSIST` | Disabled; comma-separated `postgres,s3`. | Optional. |
 | `--[no-]persistence-required` | `ABEVAL_PERSISTENCE_REQUIRED` | `true`; selected publication failures fail the command. | Optional. |
 | `--database-url` | `ABEVAL_DATABASE_URL` | PostgreSQL URL, e.g. `postgresql+psycopg://user:password@host/db`. | When `postgres` is selected. |
 | `--database-tls-route-host` | `ABEVAL_DATABASE_TLS_ROUTE_HOST` | Optional verified PostgreSQL TLS passthrough route on port 443; database URL must use loopback. | Optional. |
@@ -177,7 +177,6 @@ only fixture-backed MCP servers are registered in trials.
 | `--s3-access-key` | `ABEVAL_S3_ACCESS_KEY` | S3 credential. | When `s3` is selected. |
 | `--s3-secret-key` | `ABEVAL_S3_SECRET_KEY` | S3 credential. | When `s3` is selected. |
 | `--[no-]s3-verify-tls` | `ABEVAL_S3_VERIFY_TLS` | `true`; verify S3 TLS certificates. | Optional. |
-| `--compass-token` | `ABEVAL_COMPASS_TOKEN` | Compass bearer token; endpoint and fact identities come from `gate_policy.push_facts` in metadata. | When `compass` is selected and metadata has no token. |
 
 See [persistence](persistence.md) for stored artifacts and retry behavior.
 
@@ -209,7 +208,6 @@ value wins.
 | `ABEVAL_S3_ENDPOINT` | `MINIO_ENDPOINT` |
 | `ABEVAL_S3_ACCESS_KEY` | `MINIO_ACCESS_KEY`, `AWS_ACCESS_KEY_ID` |
 | `ABEVAL_S3_SECRET_KEY` | `MINIO_SECRET_KEY`, `AWS_SECRET_ACCESS_KEY` |
-| `ABEVAL_COMPASS_TOKEN` | `COMPASS_API_TOKEN` |
 
 `MINIO_INSECURE_SSL=true` means `ABEVAL_S3_VERIFY_TLS=false`. An explicit
 `--[no-]s3-verify-tls` or `ABEVAL_S3_VERIFY_TLS` takes precedence for new runs.

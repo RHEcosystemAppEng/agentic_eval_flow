@@ -214,11 +214,20 @@ def test_tier2_submission_validation_uses_metadata_mode(catalog, tmp_path):
     assert next(s for s in result.steps if s.name == "evaluate").status == "skipped"
 
 
-def test_report_computation_does_not_contact_compass(catalog, tmp_path):
+def test_legacy_compass_metadata_keeps_evaluation_local(catalog, tmp_path, monkeypatch, capsys):
+    (catalog["submission"] / "metadata.yaml").write_text(
+        "name: demo\ngate_policy:\n  push_facts:\n    endpoint: https://example.com/facts\n"
+        "    entity_ref: airesource:default/demo\n  gates:\n    security:\n      push_fact: true\n"
+    )
+    monkeypatch.setenv("ABEVAL_COMPASS_TOKEN", "unused-legacy-credential")
     config = configure(catalog, tmp_path)
-    with patch("abevalflow.compass_facts.urllib.request.urlopen") as request:
-        run(config)
+    with patch("urllib.request.urlopen") as request:
+        result = run(config)
+        assert result.exit_code == 0
+        assert result.publication == []
+        assert main(["publish", "--run-dir", str(config.output), "--persist", "compass"]) == 2
     request.assert_not_called()
+    assert "compass-publication" in capsys.readouterr().err
 
 
 def test_quality_findings_exit_is_policy_failure(catalog, tmp_path):

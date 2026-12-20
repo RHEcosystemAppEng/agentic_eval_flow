@@ -30,7 +30,7 @@ supply it through metadata or `--plugin-name`.
 `aeh_mode: pairwise` selects separate control and treatment configs. Override
 their filenames with `aeh_control_config` and `aeh_treatment_config`.
 `abevalflow/schemas.py` defines supported metadata, including gate policy,
-Compass Facts, certification policy, resource limits, and advisory-review
+certification policy, resource limits, and advisory-review
 settings. Unknown fields are rejected. `security_scan` remains accepted for
 existing catalog metadata; the shared task always runs deterministic Tier A
 scans, and `gate_policy` controls scorecard treatment. The unused

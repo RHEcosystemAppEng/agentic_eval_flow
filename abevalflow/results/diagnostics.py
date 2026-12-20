@@ -20,7 +20,6 @@ def one_line(message: str, limit: int = 600) -> str:
 
 def exception_reason(exc: Exception) -> str:
     """Expose actionable fields without dumping exception input, credentials, or SDK responses."""
-    from abevalflow.compass_facts import UnresolvedEnvVarError
     from abevalflow.config.runtime import ConfigurationError
     from abevalflow.execution.base import RunnerError
     from abevalflow.execution.cleanup import CleanupError
@@ -36,7 +35,6 @@ def exception_reason(exc: Exception) -> str:
             CleanupError,
             EvaluationTimeout,
             RuntimeUnavailable,
-            UnresolvedEnvVarError,
             EvidenceError,
         ),
     ):

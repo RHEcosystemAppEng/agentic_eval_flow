@@ -14,7 +14,7 @@ importable services; shell launchers do not contain application logic.
 | `results` | Versioned run evidence, normalized AEH results, atomic JSON writes |
 | `certification`, `scorecard` | Gate aggregation and certification decisions |
 | `reporting` | Markdown, scorecards, and certification JSON |
-| `persistence` | Explicit PostgreSQL, S3, and Compass publication |
+| `persistence` | Opt-in PostgreSQL and S3 persistence |
 | `harbor_extensions` | Application-owned Harbor task inputs and MCP fixture preparation |
 | `observability` | Tracing, timing, token usage, costs, and checkpoints |
 

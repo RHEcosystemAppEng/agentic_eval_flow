@@ -2,19 +2,20 @@
 
 A Component build evaluates the whole plugin at the trusted clone's revision. The calling Pipeline selects the plugin, tiers, credentials, image digest and destinations. The CLI executes the batch, binds the results to the package and reports execution outcomes. Managed Enterprise Contract (EC) applies market requirements later.
 
-The Telco reference is `ai-sandbox` commit `e40de6604ff565614c183d2e968da3c7c737693d` on `fix/rh-telco-v5.1-streaming-digest`. Read `spec.pipelineRef.params` for the build Pipeline bundle, then `spec.params` for the Task bundles, images and runtime settings. For a past run, use its resolved digests. [Telco pull request](https://github.com/nemerna/ai-sandbox/blob/e40de6604ff565614c183d2e968da3c7c737693d/.tekton/rh-telco-pull_request.yaml) · [Telco push](https://github.com/nemerna/ai-sandbox/blob/e40de6604ff565614c183d2e968da3c7c737693d/.tekton/rh-telco-push.yaml) · [v5.1 runtime pins](images.md#telco-v51-runtime-pins)
+The Telco reference is `ai-sandbox` commit `9aaa69898020dadbc1a0c7dda5f2c2375b85f74b`. Read `spec.pipelineRef.params` for the build Pipeline bundle, then `spec.params` for the Task bundles, images and runtime settings. For a past run, use its resolved digests. [Telco pull request](https://github.com/openshift-kni/ai-sandbox/blob/9aaa69898020dadbc1a0c7dda5f2c2375b85f74b/.tekton/rh-telco-pull_request.yaml) · [Telco push](https://github.com/openshift-kni/ai-sandbox/blob/9aaa69898020dadbc1a0c7dda5f2c2375b85f74b/.tekton/rh-telco-push.yaml) · [v5.2 runtime pins](images.md#telco-v52-runtime-pins)
 
 ## Model settings in the Telco push
 
-The push sets `tiers: auto`. It looks up the merged PR on `https://github.com/openshift-kni/ai-sandbox` against target branch `main`. The `evaluate` label selects Tier 2. The pull request invocation selects Tier 1 and omits the push's model overrides. Preserve each model string exactly when reproducing the push configuration. [Push parameters](https://github.com/nemerna/ai-sandbox/blob/e40de6604ff565614c183d2e968da3c7c737693d/.tekton/rh-telco-push.yaml)
-
-| Role | Push setting | Where it runs |
-|---|---|---|
-| Advisory skill and submission review | `llm-model=rits/zai-org/glm-5-3`, `llm-api-base=https://api.enmaas.devshift.net/v1`, `skill-review=true`, `submission-review=on` | Evaluator, for the selected review phases |
-| Trial agent | `aeh-model-override=anthropic/rits/zai-org/glm-5-3`, `agent-api-base=https://api.enmaas.devshift.net` | Control and treatment workload pods |
-| Per-case rubric judges and final A/B judge | `aeh-judge-model-override=anthropic:/rits/zai-org/glm-5-3` | Trial verifier for each applicable rubric, evaluator for the final comparison |
-
-Both arm configs declare `gemini-2.5-pro` for `models.skill` and `models.judge`. The explicit GLM settings above take precedence on the push. Both arms set a 900-second agent timeout and a 1,200-second verifier deadline. The applicable `case_rubric` or `single_rubric` allows 65,536 completion tokens. The final pairwise judge uses its own streamed comparison budget, starting at 16,384 tokens and retrying a truncated response at 32,768. [Control config](https://github.com/nemerna/ai-sandbox/blob/e40de6604ff565614c183d2e968da3c7c737693d/agentic-plugins/submissions/rh-telco/rds-policy-update/eval-control.yaml) · [Treatment config](https://github.com/nemerna/ai-sandbox/blob/e40de6604ff565614c183d2e968da3c7c737693d/agentic-plugins/submissions/rh-telco/rds-policy-update/eval-treatment.yaml) · [Judge backport](../abevalflow/execution/aeh-v1.57.1-judge.patch)
+At the reference commit the push sets `tiers: auto` and looks up the merged PR
+on `https://github.com/openshift-kni/ai-sandbox` against branch `main`. The
+`evaluate` label selects Tier 2, and the pull request invocation runs Tier 1.
+The push configures GLM 5.3 for advisory reviews. The two submission files
+configure DeepSeek V4.1 Flash at low effort for trial execution, per-case rubric
+judges, and final pairwise judging. This setup leaves the Pipeline's trial and
+judge model overrides empty so the submission settings take effect.
+[Push parameters](https://github.com/openshift-kni/ai-sandbox/blob/9aaa69898020dadbc1a0c7dda5f2c2375b85f74b/.tekton/rh-telco-push.yaml) ·
+[Control and treatment files](https://github.com/openshift-kni/ai-sandbox/tree/9aaa69898020dadbc1a0c7dda5f2c2375b85f74b/agentic-plugins/submissions/rh-telco/rds-policy-update) ·
+[Submission settings](submission-formats.md)
 
 ## From a prepared package to signed evidence
 
@@ -43,6 +44,9 @@ abeval batch-results --batch-dir "$ABEVAL_OUTPUT" --revision "$ABEVAL_REVISION" 
 `batch-package` checks source revision and inventory against the manifest and includes `component-evaluation.json` in `reports.tar.gz`. The Konflux step attaches the archive to the built image using artifact type `application/vnd.agentic-eval.batch-reports.v1` and returns the referrer digest. `batch-results` writes `summary.json` and bounded Task results. `PLUGIN_EVALUATION` includes the component identity, evidence hash and per-skill score projection. `skill-reports-ARTIFACT_OUTPUTS` identifies the archive. A report hash, a referrer digest and the built image digest each identify a different object. [Signed score formats and result limits](component-score-evidence.md)
 
 Inspect `TEST_OUTPUT_TIER_A`, `TEST_OUTPUT_TIER_B`, `TEST_OUTPUT_PUBLICATION`, `TEST_OUTPUT` and `IMAGES_PROCESSED` on the TaskRun. The evaluator writes the same Tier 1 aggregate to Task `TEST_OUTPUT` and `TEST_OUTPUT_TIER_A`. Pipeline `TEST_OUTPUT` forwards the latter. The detailed reports retain individual findings. Unrequested Tier 2 is `SKIPPED`. The downstream verifier checks the archive, package and compact results before EC reads the signed provenance. See [CLI exit codes and batch commands](cli.md#existing-runs-and-exit-codes).
+
+A separate post-build Konflux scenario can verify the signed evidence and publish
+the resulting facts to Compass. [Reference publication scenario](https://gitlab.cee.redhat.com/ai5-marketplace/agentic-plugins/-/blob/per-plugin-componnent/konflux/rh-sre-compass-publication.yaml)
 
 ## Run a skill independently
 

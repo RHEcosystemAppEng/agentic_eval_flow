@@ -14,7 +14,7 @@ from pathlib import Path
 
 from pydantic import ValidationError
 
-from abevalflow.config.runtime import ConfigurationError, resolve_config
+from abevalflow.config.runtime import ConfigurationError, parse_destinations, resolve_config
 from abevalflow.execution.runtime import RuntimeUnavailable
 from abevalflow.results.diagnostics import exception_reason
 
@@ -52,7 +52,7 @@ def workflow_options(parser: argparse.ArgumentParser) -> None:
         default=None,
         help="Allow Tier 2 after blocking Tier 1 findings; preserve the failing verdict",
     )
-    storage.add_argument("--persist", help="Comma-separated destinations: postgres,s3,compass; disabled by default")
+    storage.add_argument("--persist", help="Comma-separated destinations: postgres,s3; disabled by default")
     storage.add_argument(
         "--persistence-required",
         action=argparse.BooleanOptionalAction,
@@ -94,12 +94,9 @@ def workflow_options(parser: argparse.ArgumentParser) -> None:
         "--insecure-ssl",
         action=argparse.BooleanOptionalAction,
         default=None,
-        help=(
-            "Skip certificate verification for evaluation HTTP clients, Compass, "
-            "and the database TLS route (default: false)"
-        ),
+        help=("Skip certificate verification for evaluation HTTP clients and the database TLS route (default: false)"),
     )
-    for secret in ("llm-api-key", "agent-api-key", "judge-api-key", "s3-access-key", "s3-secret-key", "compass-token"):
+    for secret in ("llm-api-key", "agent-api-key", "judge-api-key", "s3-access-key", "s3-secret-key"):
         credentials.add_argument(f"--{secret}", help=f"Credential; prefer ABEVAL_{secret.upper().replace('-', '_')}")
     storage.add_argument("--database-url", help="SQLAlchemy database URL; prefer ABEVAL_DATABASE_URL for credentials")
     storage.add_argument("--database-tls-route-host", help="TLS passthrough route for a loopback PostgreSQL URL")
@@ -247,7 +244,7 @@ def main(argv: list[str] | None = None) -> int:
                 args.skill_ids,
                 args.revision,
                 {int(t) for t in args.tiers.split(",")},
-                {v.strip() for v in args.persist.split(",") if v.strip()},
+                set(parse_destinations(args.persist)),
                 args.results_dir,
                 args.image_url,
                 args.image_digest,
@@ -321,10 +318,7 @@ def main(argv: list[str] | None = None) -> int:
                         from abevalflow.persistence.service import publish
 
                         if args.persist is not None:
-                            destinations = tuple(v.strip() for v in args.persist.split(",") if v.strip())
-                            if set(destinations) - {"postgres", "s3", "compass"}:
-                                raise ConfigurationError("Persistence destinations: postgres,s3,compass")
-                            config.persist = destinations
+                            config.persist = parse_destinations(args.persist)
                         overrides = {
                             key: getattr(args, key)
                             for key in (
@@ -348,7 +342,6 @@ def main(argv: list[str] | None = None) -> int:
                                         "judge_api_key",
                                         "s3_access_key",
                                         "s3_secret_key",
-                                        "compass_token",
                                     )
                                 },
                             }

@@ -71,7 +71,6 @@ class RuntimeConfig(BaseModel):
     s3_access_key: SecretStr | None = Field(default=None, exclude=True)
     s3_secret_key: SecretStr | None = Field(default=None, exclude=True)
     s3_verify_tls: bool = True
-    compass_token: SecretStr | None = Field(default=None, exclude=True)
     origins: dict[str, str] = Field(default_factory=dict)
 
     @field_validator("built_image_ref")
@@ -143,8 +142,13 @@ def parse_tiers(value: str) -> tuple[int, ...]:
 
 def parse_destinations(value: str) -> tuple[str, ...]:
     destinations = tuple(dict.fromkeys(v.strip() for v in value.split(",") if v.strip()))
-    if set(destinations) - {"postgres", "s3", "compass"}:
-        raise ConfigurationError("Persistence destinations: postgres,s3,compass")
+    if "compass" in destinations:
+        raise ConfigurationError(
+            "Compass publication runs in the separate Konflux compass-publication scenario. "
+            "Select postgres,s3 or omit --persist for local reports."
+        )
+    if set(destinations) - {"postgres", "s3"}:
+        raise ConfigurationError("Persistence destinations: postgres,s3")
     return destinations
 
 
@@ -279,7 +283,6 @@ def resolve_config(options: Mapping[str, Any], environ: Mapping[str, str] | None
         "s3_access_key": (None, "MINIO_ACCESS_KEY", "AWS_ACCESS_KEY_ID"),
         "s3_secret_key": (None, "MINIO_SECRET_KEY", "AWS_SECRET_ACCESS_KEY"),
         "s3_verify_tls": (True,),
-        "compass_token": (None, "COMPASS_API_TOKEN"),
     }
     for name, (default, *aliases) in defaults.items():
         values[name] = get(name, default, *aliases)
@@ -330,7 +333,6 @@ def refresh_credentials(config: RuntimeConfig, environ: Mapping[str, str] | None
         "database_url": ("DATABASE_URL",),
         "s3_access_key": ("MINIO_ACCESS_KEY", "AWS_ACCESS_KEY_ID"),
         "s3_secret_key": ("MINIO_SECRET_KEY", "AWS_SECRET_ACCESS_KEY"),
-        "compass_token": ("COMPASS_API_TOKEN",),
     }
     values = config.model_dump()
     for field, names in aliases.items():

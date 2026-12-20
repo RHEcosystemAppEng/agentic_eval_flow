@@ -102,10 +102,4 @@ def check_readiness(config: RuntimeConfig, *, cluster: bool = True) -> list[dict
             "Supply S3 endpoint, access key, and secret key",
         )
         record("s3-client", importlib.util.find_spec("minio") is not None, "Install abevalflow[storage]")
-    if "compass" in config.persist:
-        record(
-            "compass-config",
-            bool(config.metadata and config.metadata.gate_policy and config.metadata.gate_policy.push_facts),
-            "Submission must configure gate_policy.push_facts",
-        )
     return checks
