@@ -9,25 +9,28 @@ import signal
 import sys
 import threading
 from contextlib import redirect_stdout
-from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 
 from pydantic import ValidationError
 
-from abevalflow.config.runtime import ConfigurationError, parse_destinations, resolve_config
+from abevalflow import package_version
+from abevalflow.config.runtime import ConfigurationError, resolve_config
 from abevalflow.execution.runtime import RuntimeUnavailable
 from abevalflow.results.diagnostics import exception_reason
 
 
-def workflow_options(parser: argparse.ArgumentParser) -> None:
+def workflow_options(parser: argparse.ArgumentParser, *, batch: bool) -> None:
     workload = parser.add_argument_group("Kubernetes workload")
     scanners = parser.add_argument_group("Tier 1 scanners")
     models = parser.add_argument_group("Model endpoints and review")
-    storage = parser.add_argument_group("Persistence and publication")
     credentials = parser.add_argument_group("Credentials")
-    parser.add_argument("skill", nargs="?", help="Directory containing SKILL.md; defaults to ABEVAL_SKILL or cwd")
-    parser.add_argument("--skill-id", help="Catalog identifier <pack>/<skill>; alternative to the skill path")
-    parser.add_argument("--submission", type=Path, help="AEH submission directory; otherwise discovered in the catalog")
+    if not batch:
+        parser.add_argument("skill", nargs="?", help="Directory containing SKILL.md (default ABEVAL_SKILL or cwd)")
+        parser.add_argument("--skill-id", help="Catalog identifier <pack>/<skill> instead of a skill path")
+        parser.add_argument(
+            "--submission", type=Path, help="AEH submission directory, otherwise discovered in the catalog"
+        )
+    parser.add_argument("--aeh-mode", choices=("pairwise", "single"), help="Override the submission mode for this run")
     parser.add_argument("--tiers", help="1, 2, or 1,2 (default: 1)")
     parser.add_argument("--source", type=Path, help="Source root containing the skill and submission")
     parser.add_argument("--output", type=Path, help="New run directory (default: .abeval/runs/<run-id>)")
@@ -52,14 +55,8 @@ def workflow_options(parser: argparse.ArgumentParser) -> None:
         default=None,
         help="Allow Tier 2 after blocking Tier 1 findings; preserve the failing verdict",
     )
-    storage.add_argument("--persist", help="Comma-separated destinations: postgres,s3; disabled by default")
-    storage.add_argument(
-        "--persistence-required",
-        action=argparse.BooleanOptionalAction,
-        default=None,
-        help="Fail the command when selected publication fails (default: enabled)",
-    )
-    workload.add_argument("--backend", choices=("kubernetes",), help="Remote workload backend")
+    # Accepted by older launchers. Kubernetes is the only workload backend.
+    workload.add_argument("--backend", choices=("kubernetes",), help=argparse.SUPPRESS)
     workload.add_argument("--kubeconfig", type=Path, help="Remote cluster kubeconfig (also KUBECONFIG)")
     workload.add_argument("--kube-context", help="Explicit kubeconfig context")
     workload.add_argument("--namespace", help="Namespace for trial pods (default: default)")
@@ -94,15 +91,10 @@ def workflow_options(parser: argparse.ArgumentParser) -> None:
         "--insecure-ssl",
         action=argparse.BooleanOptionalAction,
         default=None,
-        help=("Skip certificate verification for evaluation HTTP clients and the database TLS route (default: false)"),
+        help=("Skip certificate verification for evaluation HTTP clients (default: false)"),
     )
-    for secret in ("llm-api-key", "agent-api-key", "judge-api-key", "s3-access-key", "s3-secret-key"):
+    for secret in ("llm-api-key", "agent-api-key", "judge-api-key"):
         credentials.add_argument(f"--{secret}", help=f"Credential; prefer ABEVAL_{secret.upper().replace('-', '_')}")
-    storage.add_argument("--database-url", help="SQLAlchemy database URL; prefer ABEVAL_DATABASE_URL for credentials")
-    storage.add_argument("--database-tls-route-host", help="TLS passthrough route for a loopback PostgreSQL URL")
-    storage.add_argument("--s3-endpoint", help="S3-compatible endpoint URL")
-    storage.add_argument("--s3-bucket", help="S3 bucket (default: ab-eval-reports)")
-    storage.add_argument("--s3-verify-tls", action=argparse.BooleanOptionalAction, default=None)
 
 
 def parser() -> argparse.ArgumentParser:
@@ -111,15 +103,17 @@ def parser() -> argparse.ArgumentParser:
     command.add_argument("--verbose", action="store_true", help="Enable diagnostic logging")
     subcommands = command.add_subparsers(dest="command", required=True)
     for name, help_text in {
-        "run": "Execute selected tiers, report results, and publish when requested",
+        "run": "Execute selected tiers and report results",
         "batch": "Evaluate explicit catalog skill IDs sequentially with per-skill evidence",
         "plan": "Show resolved non-secret configuration and operations without executing them",
         "doctor": "Check dependencies and remote workload readiness without running models",
         "init": "Initialize a run manifest for independent container phases",
     }.items():
         child = subcommands.add_parser(name, help=help_text)
-        workflow_options(child)
+        workflow_options(child, batch=name == "batch")
         if name == "batch":
+            # Task 4 passes an empty --persist to both batch commands. Remove with the Task 5 cutover.
+            child.add_argument("--persist", choices=("",), help=argparse.SUPPRESS, default=argparse.SUPPRESS)
             child.add_argument(
                 "--skill-ids", nargs="*", required=True, help="Ordered unique <pack>/<skill> identifiers"
             )
@@ -130,6 +124,7 @@ def parser() -> argparse.ArgumentParser:
     validate = subcommands.add_parser("validate", help="Validate one skill or AEH submission without model calls")
     validate.add_argument("kind", choices=("skill", "submission"))
     validate.add_argument("path", type=Path)
+    validate.add_argument("--aeh-mode", choices=("pairwise", "single"), help="Select the submission mode to validate")
     validate.add_argument("--output", type=Path, help="Optional JSON report path")
     package = subcommands.add_parser("batch-package", help="Archive existing batch reports for OCI attachment")
     package.add_argument("--batch-dir", type=Path, required=True)
@@ -139,11 +134,11 @@ def parser() -> argparse.ArgumentParser:
     export = subcommands.add_parser(
         "batch-results", help="Validate batch evidence, emit Konflux results, and apply gates"
     )
+    export.add_argument("--persist", choices=("",), help=argparse.SUPPRESS, default=argparse.SUPPRESS)
     export.add_argument("--batch-dir", type=Path, required=True)
     export.add_argument("--skill-ids", nargs="*", required=True)
     export.add_argument("--revision", required=True)
     export.add_argument("--tiers", choices=("1", "2", "1,2"), required=True)
-    export.add_argument("--persist", default="")
     export.add_argument("--results-dir", type=Path, required=True)
     export.add_argument("--image-url", default="")
     export.add_argument("--image-digest", default="")
@@ -151,7 +146,6 @@ def parser() -> argparse.ArgumentParser:
     export.add_argument("--fail-on-non-success", choices=("true", "false"), default="true")
     for name, help_text in {
         "report": "Regenerate local reports from existing run evidence",
-        "publish": "Publish an existing run without repeating checks or trials",
         "phase": "Execute one selected phase from an initialized run",
     }.items():
         child = subcommands.add_parser(name, help=help_text)
@@ -171,14 +165,7 @@ def parser() -> argparse.ArgumentParser:
                     "report",
                 ),
             )
-        if name == "phase":
             child.add_argument("--if-selected", action="store_true", help="Skip phases absent from the saved plan")
-        if name == "publish":
-            child.add_argument("--persist", help="Override selected publication destinations")
-            child.add_argument("--database-url", help="Database URL; prefer ABEVAL_DATABASE_URL for credentials")
-            child.add_argument("--s3-endpoint")
-            child.add_argument("--s3-bucket")
-            child.add_argument("--persistence-required", action=argparse.BooleanOptionalAction, default=None)
     runtime = subcommands.add_parser("runtime", help="Install or check the external AEH runtime")
     runtime_commands = runtime.add_subparsers(dest="runtime_command", required=True)
     install = runtime_commands.add_parser("install", help="Install pinned AEH in an isolated environment")
@@ -188,13 +175,6 @@ def parser() -> argparse.ArgumentParser:
     check.add_argument("--aeh-root", type=Path)
     check.add_argument("--aeh-python", type=Path)
     return command
-
-
-def package_version() -> str:
-    try:
-        return version("abevalflow")
-    except PackageNotFoundError:
-        return "0.4.1"
 
 
 def emit(value) -> None:
@@ -211,7 +191,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     from abevalflow.observability.otel import setup_tracer_provider, shutdown_tracer_provider
 
-    tracing = args.command in {"run", "batch", "phase", "report", "publish"}
+    tracing = args.command in {"run", "batch", "phase", "report"}
     previous_term = None
     if tracing and threading.current_thread() is threading.main_thread():
 
@@ -244,7 +224,6 @@ def main(argv: list[str] | None = None) -> int:
                 args.skill_ids,
                 args.revision,
                 {int(t) for t in args.tiers.split(",")},
-                set(parse_destinations(args.persist)),
                 args.results_dir,
                 args.image_url,
                 args.image_digest,
@@ -258,13 +237,7 @@ def main(argv: list[str] | None = None) -> int:
                 runtime = install_runtime(args.directory, args.python)
             else:
                 runtime = resolve_runtime(args.aeh_root, args.aeh_python)
-            checks = [
-                ["-m", "agent_eval.harbor.run", "--help"],
-                [str(runtime.task_generator), "--help"],
-                [str(runtime.script("score.py")), "--help"],
-                [str(runtime.script("report.py")), "--help"],
-            ]
-            ready = all(runtime.run(command, environment=None, timeout=60) == 0 for command in checks)
+            ready = runtime.check()
             emit(
                 {
                     "ready": ready,
@@ -279,29 +252,24 @@ def main(argv: list[str] | None = None) -> int:
             from abevalflow.results.run import write_json
 
             if args.kind == "skill":
+                if args.aeh_mode:
+                    raise ConfigurationError("--aeh-mode only applies to submission validation")
                 from abevalflow.skill_structure import validate_skill_structure
 
                 result = validate_skill_structure(args.path)
                 payload = result.model_dump(mode="json")
                 valid = result.passed
             else:
-                from abevalflow.config.runtime import load_metadata
                 from abevalflow.validation.submission import validate_submission
 
-                metadata = load_metadata(args.path)
-                errors = validate_submission(
-                    args.path,
-                    aeh_mode=metadata.aeh_mode.value,
-                    aeh_control_config=metadata.aeh_control_config,
-                    aeh_treatment_config=metadata.aeh_treatment_config,
-                )
+                errors = validate_submission(args.path, aeh_mode=args.aeh_mode)
                 valid = not errors
                 payload = {"valid": valid, "errors": errors}
             if args.output:
                 write_json(args.output, payload)
             emit(payload)
             return 0 if valid else 1
-        if args.command in {"report", "publish", "phase"}:
+        if args.command in {"report", "phase"}:
             from abevalflow.workflow.operations import Operations
             from abevalflow.workflow.service import execute_step, load_run, phase, save_run
             from abevalflow.workflow.workspace import run_lock
@@ -312,43 +280,7 @@ def main(argv: list[str] | None = None) -> int:
             else:
                 with run_lock(args.run_dir):
                     config, result = load_run(args.run_dir)
-                    if args.command == "report":
-                        execute_step(config, result, "report", Operations(config))
-                    else:
-                        from abevalflow.persistence.service import publish
-
-                        if args.persist is not None:
-                            config.persist = parse_destinations(args.persist)
-                        overrides = {
-                            key: getattr(args, key)
-                            for key in (
-                                "database_url",
-                                "s3_endpoint",
-                                "s3_bucket",
-                                "persistence_required",
-                            )
-                            if getattr(args, key) is not None
-                        }
-                        config = type(config).model_validate(
-                            {
-                                **config.model_dump(),
-                                "database_url": config.database_url,
-                                **overrides,
-                                **{
-                                    key: getattr(config, key)
-                                    for key in (
-                                        "llm_api_key",
-                                        "agent_api_key",
-                                        "judge_api_key",
-                                        "s3_access_key",
-                                        "s3_secret_key",
-                                    )
-                                },
-                            }
-                        )
-                        result.publication = publish(config, result)
-                        result.config["persist"] = list(config.persist)
-                        save_run(config, result)
+                    execute_step(config, result, "report", Operations(config))
             emit(result.model_dump(mode="json"))
             return result.exit_code
         config = resolve_config(vars(args))
@@ -361,8 +293,9 @@ def main(argv: list[str] | None = None) -> int:
             from abevalflow.workflow.readiness import check_readiness
 
             checks = check_readiness(config, cluster=not args.offline)
-            emit({"ready": all(c["ready"] for c in checks), "checks": checks})
-            return 0 if all(c["ready"] for c in checks) else 3
+            ready = all(c["ready"] for c in checks)
+            emit({"ready": ready, "checks": checks})
+            return 0 if ready else 3
         if args.command == "init":
             from abevalflow.workflow.service import create_result, save_run
             from abevalflow.workflow.workspace import run_lock

@@ -4,22 +4,25 @@ from __future__ import annotations
 
 import hashlib
 import os
-import re
 import sys
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal
-from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from abevalflow.config.runtime import ConfigurationError, RuntimeConfig, parse_destinations, parse_tiers, resolve_config
+from abevalflow.config.runtime import (
+    SKILL_ID,
+    ConfigurationError,
+    RuntimeConfig,
+    new_run_id,
+    parse_tiers,
+    resolve_config,
+)
 from abevalflow.results.diagnostics import exception_reason
 from abevalflow.results.run import write_json
 from abevalflow.workflow.service import run
 from abevalflow.workflow.workspace import run_lock
-
-SKILL_ID = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.-]*/[a-zA-Z0-9][a-zA-Z0-9_.-]*")
 
 
 class BatchItem(BaseModel):
@@ -38,7 +41,6 @@ class BatchResult(BaseModel):
     batch_id: str
     source_revision: str
     tiers: tuple[int, ...]
-    persist: tuple[str, ...]
     started_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
     completed_at: datetime | None = None
     items: list[BatchItem]
@@ -66,9 +68,7 @@ def run_batch(skills: list[str], options: dict, environ=None) -> tuple[Path, Bat
         or env.get("ABEVAL_SUBMISSION")
     ):
         raise ConfigurationError("batch accepts --skill-ids instead of a skill path, --skill-id, or --submission")
-    batch_id = (
-        options.get("run_id") or env.get("ABEVAL_RUN_ID") or f"{datetime.now(UTC):%Y%m%dT%H%M%SZ}-{uuid4().hex[:8]}"
-    )
+    batch_id = options.get("run_id") or env.get("ABEVAL_RUN_ID") or new_run_id()
     RuntimeConfig.valid_run_id(batch_id)
     output = Path(options.get("output") or env.get("ABEVAL_OUTPUT") or Path.cwd() / ".abeval/runs" / batch_id)
     output = output.expanduser().resolve()
@@ -82,9 +82,6 @@ def run_batch(skills: list[str], options: dict, environ=None) -> tuple[Path, Bat
         or env.get("SUBMISSION_REVISION")
         or "unknown",
         tiers=parse_tiers(options["tiers"] if options.get("tiers") is not None else env.get("ABEVAL_TIERS") or "1"),
-        persist=parse_destinations(
-            options["persist"] if options.get("persist") is not None else env.get("ABEVAL_PERSIST", "")
-        ),
         items=[
             BatchItem(
                 skill_id=skill,

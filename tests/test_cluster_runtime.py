@@ -86,15 +86,13 @@ def test_container_scanners_do_not_require_host_python_scanner_packages(catalog)
     assert checks == [{"name": "podman", "ready": True, "detail": "Scanner executable must be installed"}]
 
 
-def test_doctor_reports_model_and_storage_configuration(catalog):
-    config = resolve_config({**catalog, "tiers": "2", "persist": "postgres,s3"}, {})
+def test_doctor_reports_model_and_runtime_configuration(catalog):
+    config = resolve_config({**catalog, "tiers": "2"}, {})
     with patch("importlib.util.find_spec", return_value=None):
         checks = check_readiness(config, cluster=False)
     by_name = {c["name"]: c for c in checks}
     assert not by_name["aeh-runtime"]["ready"]
     assert not by_name["review-endpoint"]["ready"]
-    assert not by_name["postgres-config"]["ready"]
-    assert not by_name["s3-config"]["ready"]
     assert not by_name["pairwise-scorer"]["ready"]
 
 

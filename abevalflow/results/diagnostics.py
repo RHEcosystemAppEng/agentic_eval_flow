@@ -21,9 +21,8 @@ def one_line(message: str, limit: int = 600) -> str:
 def exception_reason(exc: Exception) -> str:
     """Expose actionable fields without dumping exception input, credentials, or SDK responses."""
     from abevalflow.config.runtime import ConfigurationError
-    from abevalflow.execution.base import RunnerError
     from abevalflow.execution.cleanup import CleanupError
-    from abevalflow.execution.harbor import EvaluationTimeout
+    from abevalflow.execution.harbor import EvaluationTimeout, RunnerError
     from abevalflow.execution.runtime import RuntimeUnavailable
 
     kind = type(exc).__name__

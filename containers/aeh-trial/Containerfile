@@ -7,8 +7,8 @@ ARG CLAUDE_CODE_VERSION=2.1.228
 RUN npm install -g "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}"
 # The same AEH revision is used by orchestration and the in-pod verifier.
 ARG AEH_REPO=https://github.com/fullsend-ai/agent-eval-harness.git
-ARG AEH_SHA=8a15a8b687b5561903827805eaae8b438bde9954
-COPY abevalflow/execution/aeh-v1.57.1-judge.patch /tmp/aeh-judge.patch
+ARG AEH_SHA=56c620bae0abe89a19833abb73ad053b8a5e5797
+COPY abevalflow/execution/aeh-v1.73.0-judge.patch /tmp/aeh-judge.patch
 RUN echo "${AEH_SHA}" | grep -qE '^[0-9a-fA-F]{40}$' \
     && git init /tmp/aeh \
     && git -C /tmp/aeh remote add origin "${AEH_REPO}" \

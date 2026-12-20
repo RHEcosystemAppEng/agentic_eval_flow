@@ -29,7 +29,6 @@ def test_tier1_does_not_trigger_submission_review_from_available_keys(catalog):
     config = resolve_config(catalog, {"LLM_API_KEY": "secret"})
     assert config.tiers == (1,)
     assert not config.submission_review
-    assert config.persist == ()
 
 
 def test_discovery_preserves_catalog_layout(catalog):
@@ -49,11 +48,10 @@ def test_flags_override_environment_and_explicit_negative_boolean(catalog):
 
 def test_environment_only_configuration(catalog):
     env = {f"ABEVAL_{key.upper()}": str(value) for key, value in catalog.items()}
-    env.update(ABEVAL_TIERS="2", ABEVAL_SUBMISSION_REVIEW="off", ABEVAL_PERSIST="postgres,s3")
+    env.update(ABEVAL_TIERS="2", ABEVAL_SUBMISSION_REVIEW="off")
     config = resolve_config({}, env)
     assert config.tiers == (2,)
     assert not config.submission_review
-    assert config.persist == ("postgres", "s3")
 
 
 @pytest.mark.parametrize("tiers", ["0", "1,3", "", "hello"])
@@ -86,24 +84,26 @@ def test_blocking_review_cannot_be_disabled(catalog):
         resolve_config({**catalog, "tiers": "2"}, {})
 
 
-@pytest.mark.parametrize("field", ["llm_api_key", "agent_api_key", "database_url", "s3_access_key", "s3_secret_key"])
+@pytest.mark.parametrize("field", ["llm_api_key", "agent_api_key", "judge_api_key"])
 def test_plan_does_not_serialize_credentials(catalog, field):
     config = resolve_config({**catalog, field: "private-value"}, {})
     assert "private-value" not in json.dumps(build_plan(config))
+    assert "push_facts" not in config.metadata.model_dump_json()
 
 
-def test_compass_inline_token_redacted(catalog):
+def test_legacy_publication_settings_discarded(catalog):
     (catalog["submission"] / "metadata.yaml").write_text(
         "name: demo\ngate_policy:\n  push_facts:\n    endpoint: https://example.com\n"
         "    entity_ref: component:default/demo\n    bearer_token: private-value\n"
     )
     config = resolve_config(catalog, {})
     assert "private-value" not in json.dumps(build_plan(config))
+    assert "push_facts" not in config.metadata.model_dump_json()
 
 
 @pytest.mark.parametrize(
     "field,value",
-    [("output", "inside"), ("persist", "unknown"), ("submission_review", "unknown"), ("skill_review", "sometimes")],
+    [("output", "inside"), ("submission_review", "unknown"), ("skill_review", "sometimes")],
 )
 def test_invalid_workflow_configuration(catalog, field, value):
     value = catalog["skill"] / "output" if value == "inside" else value
@@ -133,15 +133,20 @@ def test_container_scanning_requires_explicit_images(catalog, runtime, provided)
         resolve_config({**catalog, "scanner_runtime": runtime, **provided}, {})
 
 
-@pytest.mark.parametrize(("destination", "message"), [("oci", "postgres,s3"), ("compass", "compass-publication")])
-def test_unsupported_application_persistence_destinations(catalog, destination, message):
-    with pytest.raises(ConfigurationError, match=message):
-        resolve_config({**catalog, "persist": destination}, {})
-
-
-def test_compass_persistence_is_rejected_from_environment(catalog):
-    with pytest.raises(ConfigurationError, match="compass-publication"):
-        resolve_config(catalog, {"ABEVAL_PERSIST": "postgres,compass"})
+def test_retired_storage_environment_is_ignored(catalog):
+    config = resolve_config(
+        catalog,
+        {
+            "ABEVAL_PERSIST": "postgres,s3",
+            "DATABASE_URL": "private-value",
+            "MINIO_ENDPOINT": "private-value",
+            "ABEVAL_S3_BUCKET": "private-value",
+        },
+    )
+    plan = build_plan(config)
+    assert "publish" not in plan
+    assert "persist" not in plan["config"]
+    assert "private-value" not in json.dumps(plan)
 
 
 def test_plugin_identity_is_recorded_and_checked_against_catalog(catalog):
@@ -168,3 +173,48 @@ def test_standalone_plugin_and_evaluated_image_can_be_supplied(tmp_path):
     assert config.built_image_ref.endswith("b" * 64)
     with pytest.raises(ValidationError, match="built_image_ref"):
         resolve_config({"skill": skill, "output": tmp_path / "run", "built_image_ref": "image:latest"}, {})
+
+
+def test_pairwise_is_inferred_from_either_arm_unless_mode_is_explicit(catalog):
+    from abevalflow.config.runtime import load_metadata
+
+    submission = catalog["submission"]
+    metadata = submission / "metadata.yaml"
+    metadata.write_text("name: demo\n")
+    (submission / "eval.yaml").touch()
+    assert load_metadata(submission).aeh_mode.value == "single"
+    (submission / "eval-control.yaml").touch()
+    assert load_metadata(submission).aeh_mode.value == "pairwise"
+    metadata.write_text("name: demo\naeh_mode: single\n")
+    assert load_metadata(submission).aeh_mode.value == "single"
+
+
+def test_mode_override_is_per_invocation(catalog):
+    from abevalflow.cli.main import parser
+
+    args = parser().parse_args(["plan", "--aeh-mode", "single", "--tiers", "2"])
+    config = resolve_config({**vars(args), **catalog}, {})
+    assert config.metadata.aeh_mode.value == "single"
+    assert config.origins["aeh_mode"] == "flag"
+    assert resolve_config({**catalog, "tiers": "2"}, {}).metadata.aeh_mode.value == "pairwise"
+
+
+def test_invalid_metadata_still_writes_validation_evidence(catalog, tmp_path):
+    from abevalflow.cli.main import main
+
+    (catalog["submission"] / "metadata.yaml").write_text("bad_field: bad-value\n")
+    output = tmp_path / "validation.json"
+    assert main(["validate", "submission", str(catalog["submission"]), "--output", str(output)]) == 1
+    result = json.loads(output.read_text())
+    assert result["valid"] is False and "bad_field" in result["errors"][0]
+    assert "bad-value" not in output.read_text()
+
+
+def test_version_in_new_manifest_matches_cli(catalog, capsys):
+    from abevalflow.cli.main import main
+    from abevalflow.workflow.service import create_result
+
+    with pytest.raises(SystemExit) as exit_code:
+        main(["--version"])
+    assert exit_code.value.code == 0
+    assert capsys.readouterr().out.strip() == create_result(resolve_config(catalog, {})).evaluator_version

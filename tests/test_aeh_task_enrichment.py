@@ -105,14 +105,7 @@ def test_enrich_copies_skills_and_sets_skills_dir(tmp_path: Path):
     assert 'skills_dir = "/workspace/skills"' in toml
 
 
-def test_enrich_copies_skills_from_pack_root_skills_subdir(tmp_path: Path):
-    """plugin_dirs pointing at a pack ROOT (e.g. ["../../../rh-sre"]), not
-    directly at its skills/ folder -- the convention every agentic-plugins
-    submission uses so the SAME plugin_dirs entry also resolves the pack's
-    mcps.json for the mock-MCP swap step (see aeh-skill-eval.yaml). The real
-    skill lives two levels down: <plugin_dirs entry>/skills/<name>/SKILL.md.
-    Mirrors submission validation's _check_aeh_plugin_dirs 'skills_sub' case.
-    """
+def test_native_pack_uses_harbor_skill_injection(tmp_path: Path):
     submission = tmp_path / "submissions" / "rh-sre" / "cve-validation"
     pack_root = tmp_path / "rh-sre"
     skill_dir = pack_root / "skills" / "cve-validation"
@@ -137,15 +130,14 @@ def test_enrich_copies_skills_from_pack_root_skills_subdir(tmp_path: Path):
 
     enrich_harbor_tasks(tasks, config_path=submission / "eval.yaml")
 
-    # Copied environment/skills/cve-validation/SKILL.md -- NOT
-    # environment/skills/skills/cve-validation/SKILL.md (no doubled "skills/"
-    # level) -- and the sibling mcps.json / other pack dirs are not dragged
-    # along into the Harbor skills_dir scan.
-    assert (task / "environment" / "skills" / "cve-validation" / "SKILL.md").is_file()
-    assert not (task / "environment" / "skills" / "skills").exists()
-    assert not (task / "environment" / "skills" / "mcps.json").exists()
-    toml = (task / "task.toml").read_text()
-    assert 'skills_dir = "/workspace/skills"' in toml
+    assert not (task / "environment/skills").exists()
+    assert tomllib.loads((task / "task.toml").read_text())["environment"]["skills_dir"] == "/workspace/skills"
+
+    # The MCP-only control has no injected skills or skills directory.
+    control = tasks / "case-002"
+    _write_generated_task(control)
+    enrich_harbor_tasks(tasks, config_path=submission / "eval.yaml", raw={"runner": {"plugin_dirs": []}})
+    assert "skills_dir" not in tomllib.loads((control / "task.toml").read_text())["environment"]
 
 
 def test_enrich_preserves_tool_interception_artifacts(tmp_path: Path):
@@ -212,7 +204,7 @@ def test_enrich_copies_submission_tool_handlers_when_missing(tmp_path: Path):
     assert "AskUserQuestion" in (task / "environment" / "tool_handlers.yaml").read_text()
 
 
-def test_enrich_patches_models_and_injects_weighted_reward(tmp_path: Path):
+def test_enrich_leaves_native_judge_override_and_default_reward_alone(tmp_path: Path):
     submission = tmp_path / "submission"
     (submission / "cases" / "case-001").mkdir(parents=True)
     (submission / "eval.yaml").write_text(
@@ -250,18 +242,12 @@ def test_enrich_patches_models_and_injects_weighted_reward(tmp_path: Path):
         tasks,
         config_path=submission / "eval.yaml",
         skill_model="claude-sonnet",
-        judge_model="claude-sonnet",
     )
 
     bundled = yaml.safe_load((task / "tests" / "eval.yaml").read_text())
     assert bundled["models"]["skill"] == "claude-sonnet"
-    assert bundled["models"]["judge"] == "claude-sonnet"
-    assert bundled["reward"]["formula"] == "weighted"
-    assert bundled["reward"]["score_range"] == [0, 1]
-    assert bundled["reward"]["weights"] == {
-        "correctness": 1.0,
-        "helpfulness": 1.0,
-    }
+    assert bundled["models"]["judge"] == "old-judge"
+    assert "reward" not in bundled
 
 
 def test_enrich_forwards_rits_agent_effort_from_each_arm(tmp_path: Path):

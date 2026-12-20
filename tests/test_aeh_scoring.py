@@ -7,13 +7,10 @@ from pathlib import Path
 import yaml
 
 from abevalflow.aeh_scoring import (
-    DEFAULT_AEH_THRESHOLD,
     case_reward_from_judges,
-    load_judge_score_ranges,
+    load_scoring_config,
     numeric_judge_is_low,
-    numeric_judge_passes,
     pairwise_outcome,
-    resolve_evaluation_threshold,
 )
 
 
@@ -38,27 +35,21 @@ class TestPairwiseOutcome:
 
 class TestNumericJudge:
     def test_normalized_scale(self):
-        assert numeric_judge_passes(0.5) is True
-        assert numeric_judge_passes(0.49) is False
+        assert numeric_judge_is_low(0.5) is False
+        assert numeric_judge_is_low(0.49) is True
 
     def test_likert_int(self):
-        assert numeric_judge_passes(1) is False
-        assert numeric_judge_passes(3) is True
+        assert numeric_judge_is_low(1) is True
+        assert numeric_judge_is_low(3) is False
         assert numeric_judge_is_low(2) is True
 
     def test_likert_float(self):
-        assert numeric_judge_passes(2.5) is False
-        assert numeric_judge_passes(3.0) is True
+        assert numeric_judge_is_low(2.5) is True
+        assert numeric_judge_is_low(3.0) is False
 
 
 class TestCaseRewardFromJudges:
-    """``case_reward_from_judges`` is the single shared source of truth for
-
-    "did this case's own judges pass it" -- used by both the AEH result aggregator
-    (report.json trials/summary) and the AEH engine's pairwise gate
-    (grounded-disagreement detection), so the two can never again silently
-    disagree about the same case's reward.
-    """
+    """Compatibility with archived summaries that lack native per-case rewards."""
 
     def test_passing_checks_gate_a_unit_scale_numeric_judge(self):
         """A unit-scale float (not a bare int -- see the ambiguity test below)
@@ -99,7 +90,7 @@ class TestCaseRewardFromJudges:
         no information about the judge's declared score_range. Both
         normalize to 0.0. This is the documented fallback heuristic, used
         only when the caller cannot supply ``score_ranges`` (see
-        ``AEHEngine._pairwise_grounded_disagreement``, which avoids this by
+        ``_pairwise_grounded_disagreement``, which avoids this by
         comparing each arm's already-resolved ``mean_reward`` instead).
         """
         assert (
@@ -116,7 +107,7 @@ class TestCaseRewardFromJudges:
     def test_bare_int_one_with_declared_unit_score_range_is_perfect(self):
         """A declared ``score_range: [0, 1]`` (read from eval.yaml via
 
-        ``load_judge_score_ranges``) resolves the ambiguity above
+        ``load_scoring_config``) resolves the ambiguity above
         authoritatively: a bare ``value: 1`` is the ceiling (1.0), not a
         Likert floor. Regression test for the production bug where
         cve-validation's ``validation_accuracy`` judge (declared
@@ -161,10 +152,10 @@ class TestCaseRewardFromJudges:
 
 class TestLoadJudgeScoreRanges:
     def test_missing_config_returns_empty(self, tmp_path: Path):
-        assert load_judge_score_ranges(tmp_path / "missing.yaml") == {}
+        assert load_scoring_config(tmp_path / "missing.yaml") == ({}, {}, False)
 
     def test_none_config_returns_empty(self):
-        assert load_judge_score_ranges(None) == {}
+        assert load_scoring_config(None) == ({}, {}, False)
 
     def test_reads_declared_score_ranges(self, tmp_path: Path):
         config = tmp_path / "eval-treatment.yaml"
@@ -179,7 +170,7 @@ class TestLoadJudgeScoreRanges:
                 }
             )
         )
-        assert load_judge_score_ranges(config) == {
+        assert load_scoring_config(config)[0] == {
             "validation_accuracy": (0.0, 1.0),
             "likert_judge": (1.0, 5.0),
         }
@@ -187,21 +178,4 @@ class TestLoadJudgeScoreRanges:
     def test_malformed_config_returns_empty(self, tmp_path: Path):
         config = tmp_path / "eval.yaml"
         config.write_text("not: [valid, yaml: structure")
-        assert load_judge_score_ranges(config) == {}
-
-
-class TestResolveEvaluationThreshold:
-    def test_default_when_missing(self, tmp_path: Path):
-        assert resolve_evaluation_threshold(tmp_path / "missing.yaml") == DEFAULT_AEH_THRESHOLD
-
-    def test_reads_gate_policy(self, tmp_path: Path):
-        meta = tmp_path / "metadata.yaml"
-        meta.write_text(
-            yaml.dump(
-                {
-                    "name": "demo",
-                    "gate_policy": {"gates": {"evaluation": {"threshold": 0.6}}},
-                }
-            )
-        )
-        assert resolve_evaluation_threshold(meta) == 0.6
+        assert load_scoring_config(config) == ({}, {}, False)

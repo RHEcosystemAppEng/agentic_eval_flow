@@ -116,9 +116,9 @@ def test_malformed_scanner_output_is_not_a_pass(catalog, tmp_path):
 def test_run_manifest_restores_credentials_from_current_environment(catalog, tmp_path, monkeypatch):
     config = configure(catalog, tmp_path)
     run(config)
-    monkeypatch.setenv("ABEVAL_DATABASE_URL", "sqlite:///restored.db")
+    monkeypatch.setenv("ABEVAL_LLM_API_KEY", "restored-key")
     restored, result = load_run(config.output)
-    assert restored.database_url.get_secret_value() == "sqlite:///restored.db"
+    assert restored.llm_api_key.get_secret_value() == "restored-key"
     assert result.config["tiers"] == [1]
 
 
@@ -154,51 +154,6 @@ def test_phases_use_same_services_and_reject_duplicate_execution(catalog, tmp_pa
     assert "Phase structure already has evidence" in capsys.readouterr().err
 
 
-def test_pg_persistence_retry_is_idempotent_and_has_gate_records(catalog, tmp_path):
-    from sqlalchemy import create_engine, select
-    from sqlalchemy.orm import Session
-
-    from abevalflow.db.models import CheckResult, SkillEvaluation
-    from abevalflow.persistence.postgres import store_snapshot
-
-    database = f"sqlite:///{tmp_path / 'results.db'}"
-    config = configure(catalog, tmp_path, database_url=database, persist="postgres", revision="a" * 40)
-    result = run(config)
-    assert result.exit_code == 0, result.model_dump_json()
-    store_snapshot(config, result, database)
-    with Session(create_engine(database)) as session:
-        assert len(session.scalars(select(SkillEvaluation)).all()) == 1
-        assert len(session.scalars(select(CheckResult)).all()) == 3
-
-
-def test_persistence_destinations_attempted_independently(catalog, tmp_path):
-    config = configure(
-        catalog,
-        tmp_path,
-        persist="postgres,s3",
-        database_url="sqlite://",
-        s3_endpoint="https://s3.example",
-        s3_access_key="key",
-        s3_secret_key="secret",
-    )
-    with (
-        patch("abevalflow.persistence.postgres.store_snapshot", side_effect=RuntimeError("secret-password")),
-        patch("abevalflow.persistence.service.publish_s3", return_value={"uri": "s3://bucket/run"}) as s3,
-    ):
-        result = run(config)
-    assert s3.called
-    assert result.exit_code == 3
-    assert [s.status for s in result.publication] == ["error", "completed"]
-    assert "secret-password" not in result.model_dump_json()
-
-
-def test_advisory_persistence_failure_does_not_change_gate_verdict(catalog, tmp_path):
-    config = configure(catalog, tmp_path, persist="s3", persistence_required=False)
-    result = run(config)
-    assert result.exit_code == 0
-    assert result.publication[0].status == "error"
-
-
 def test_local_cli_returns_policy_failure(catalog, tmp_path, capsys):
     (catalog["skill"] / "SKILL.md").write_text("# Missing metadata")
     assert main(["validate", "skill", str(catalog["skill"])]) == 1
@@ -214,7 +169,7 @@ def test_tier2_submission_validation_uses_metadata_mode(catalog, tmp_path):
     assert next(s for s in result.steps if s.name == "evaluate").status == "skipped"
 
 
-def test_legacy_compass_metadata_keeps_evaluation_local(catalog, tmp_path, monkeypatch, capsys):
+def test_legacy_compass_metadata_keeps_evaluation_local(catalog, tmp_path, monkeypatch):
     (catalog["submission"] / "metadata.yaml").write_text(
         "name: demo\ngate_policy:\n  push_facts:\n    endpoint: https://example.com/facts\n"
         "    entity_ref: airesource:default/demo\n  gates:\n    security:\n      push_fact: true\n"
@@ -224,10 +179,7 @@ def test_legacy_compass_metadata_keeps_evaluation_local(catalog, tmp_path, monke
     with patch("urllib.request.urlopen") as request:
         result = run(config)
         assert result.exit_code == 0
-        assert result.publication == []
-        assert main(["publish", "--run-dir", str(config.output), "--persist", "compass"]) == 2
     request.assert_not_called()
-    assert "compass-publication" in capsys.readouterr().err
 
 
 def test_quality_findings_exit_is_policy_failure(catalog, tmp_path):

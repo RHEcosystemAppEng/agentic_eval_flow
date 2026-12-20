@@ -17,7 +17,6 @@ from abevalflow.certification import (
     CertificationLevel,
     CertificationResult,
 )
-from abevalflow.compass_facts import CertificationFactPushResult, FactPushResult
 from abevalflow.gates.base import GateMode, GateResult
 from abevalflow.schemas import CombinationMode, GatePolicy
 
@@ -67,24 +66,9 @@ class Scorecard(BaseModel):
         description="Additional provenance metadata (commit SHA, branch, etc.)",
     )
 
-    fact_push_results: list[FactPushResult] = Field(
-        default_factory=list,
-        description="Legacy Compass publication receipts for gate facts",
-    )
-
     certification: CertificationResult | None = Field(
         default=None,
         description="Certification level results (Foundational, Trusted, Certified)",
-    )
-
-    certification_fact_push_results: list[CertificationFactPushResult] = Field(
-        default_factory=list,
-        description="Legacy Compass publication receipts for certification facts",
-    )
-
-    skill_fact_push_results: list[CertificationFactPushResult] = Field(
-        default_factory=list,
-        description="Legacy Compass publication receipts for skill facts",
     )
 
     @computed_field

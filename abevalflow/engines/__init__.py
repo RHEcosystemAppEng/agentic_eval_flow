@@ -1,1 +1,0 @@
-"""AEH evaluation result adapter."""

@@ -5,14 +5,14 @@ from __future__ import annotations
 import sys
 import time
 from datetime import UTC, datetime
-from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 
+from abevalflow import package_version
 from abevalflow.config.runtime import RuntimeConfig
 from abevalflow.results.diagnostics import EvidenceError, exception_reason, one_line
 from abevalflow.results.run import RunResult, StepResult, write_json
 from abevalflow.workflow.operations import Operations
-from abevalflow.workflow.planning import build_plan, public_config
+from abevalflow.workflow.planning import build_plan
 from abevalflow.workflow.workspace import run_lock
 
 
@@ -21,18 +21,15 @@ def save_run(config: RuntimeConfig, result: RunResult) -> None:
 
 
 def create_result(config: RuntimeConfig) -> RunResult:
-    try:
-        evaluator_version = version("abevalflow")
-    except PackageNotFoundError:
-        evaluator_version = "0.5.1"
+    plan = build_plan(config)
     return RunResult(
         run_id=config.run_id,
         skill=config.name,
         plugin_name=config.plugin,
         source_revision=config.revision,
-        evaluator_version=evaluator_version,
-        config=public_config(config),
-        requested_steps=build_plan(config)["steps"],
+        evaluator_version=package_version(),
+        config=plan["config"],
+        requested_steps=plan["steps"],
     )
 
 
@@ -81,14 +78,7 @@ def execute_step(config: RuntimeConfig, result: RunResult, name: str, operations
         except Exception as exc:
             from abevalflow.execution.cleanup import CleanupError
 
-            blocking = name != "skill-review" and not (
-                name == "submission-review"
-                and not (
-                    config.metadata
-                    and config.metadata.gate_policy
-                    and config.metadata.gate_policy.get_gate_policy("quality").mode.value == "block"
-                )
-            )
+            blocking = name != "skill-review" and (name != "submission-review" or config.blocking_review)
             step = StepResult(
                 name=name,
                 tier=tier,
@@ -113,28 +103,16 @@ def execute_step(config: RuntimeConfig, result: RunResult, name: str, operations
 
 
 def run(config: RuntimeConfig, *, operations: Operations | None = None) -> RunResult:
-    """Execute all selected tiers, always report available evidence, then attempt publication."""
+    """Execute all selected tiers and report all available evidence."""
     with run_lock(config.output, create=True):
         config.output.chmod(0o700)
         result = create_result(config)
         save_run(config, result)
         operations = operations or Operations(config)
-        for name in build_plan(config)["steps"]:
+        for name in result.requested_steps:
             execute_step(config, result, name, operations)
         result.completed_at = datetime.now(UTC)
         save_run(config, result)
-        if config.persist:
-            from abevalflow.persistence.service import publish
-
-            result.publication = publish(config, result)
-            save_run(config, result)
-            for step in result.publication:
-                print(
-                    f"[{result.skill} {result.run_id}] publish/{step.name} {step.status}/{step.verdict} "
-                    f"{one_line(step.reason)}",
-                    file=sys.stderr,
-                    flush=True,
-                )
         return result
 
 
@@ -153,7 +131,7 @@ def phase(directory: Path, name: str, *, if_selected: bool = False) -> RunResult
     """Execute a declared phase once; existing evidence is not silently overwritten."""
     with run_lock(directory):
         config, result = load_run(directory)
-        if name not in build_plan(config)["steps"]:
+        if name not in result.requested_steps:
             if if_selected:
                 return result
             raise EvidenceError(f"Phase {name} is not selected for this run")

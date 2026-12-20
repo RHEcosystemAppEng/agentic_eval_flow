@@ -2,13 +2,11 @@
 
 from __future__ import annotations
 
-from dataclasses import replace
-
 from abevalflow.config.runtime import RuntimeConfig
 from abevalflow.llm_client import LLMResult, chat_completion_with_usage
 from abevalflow.review.submission import parse_review_response, review_submission
 
-REVIEW_RETRY_TOKENS = 16384
+REVIEW_MAX_TOKENS = 16384
 
 
 class ReviewService:
@@ -22,37 +20,27 @@ class ReviewService:
         self.client = OpenAI(
             base_url=config.llm_base_url,
             api_key=config.llm_api_key.get_secret_value(),
-            timeout=120,
-            max_retries=2,
+            timeout=240,
+            max_retries=1,
             http_client=DefaultHttpxClient(verify=not config.insecure_ssl),
         )
         self.model = config.llm_model
+        self.metadata = config.metadata
 
-    def complete(self, *, max_tokens=4096, **kwargs) -> LLMResult:
-        request = {
-            "client": self.client,
-            "model": self.model,
-            "temperature": kwargs.pop("temperature", None),
-            **kwargs,
-        }
-        first = chat_completion_with_usage(max_tokens=max_tokens, **request)
-        if first.finish_reason != "length":
-            return first
-        if max_tokens >= REVIEW_RETRY_TOKENS:
-            raise ValueError(f"LLM review reached its {max_tokens}-token completion limit")
-
-        retry = chat_completion_with_usage(max_tokens=REVIEW_RETRY_TOKENS, **request)
-        if retry.finish_reason == "length":
-            raise ValueError(f"LLM review reached its {REVIEW_RETRY_TOKENS}-token completion limit")
-        return replace(
-            retry,
-            prompt_tokens=first.prompt_tokens + retry.prompt_tokens,
-            completion_tokens=first.completion_tokens + retry.completion_tokens,
-            total_tokens=first.total_tokens + retry.total_tokens,
+    def complete(self, *, messages, temperature=None) -> LLMResult:
+        result = chat_completion_with_usage(
+            client=self.client,
+            model=self.model,
+            messages=messages,
+            temperature=temperature,
+            max_tokens=REVIEW_MAX_TOKENS,
         )
+        if result.finish_reason == "length":
+            raise ValueError(f"LLM review reached its {REVIEW_MAX_TOKENS}-token completion limit")
+        return result
 
-    def review_submission(self, submission):
-        return review_submission(submission, complete=self.complete)
+    def review_submission(self, submission, skill):
+        return review_submission(submission, skill=skill, complete=self.complete, metadata=self.metadata)
 
     def review_skill(self, skill):
         result = self.complete(
@@ -65,7 +53,6 @@ class ReviewService:
                 },
                 {"role": "user", "content": (skill / "SKILL.md").read_text()},
             ],
-            max_tokens=4096,
         )
         assessment = parse_review_response(result.content)
         if assessment.get("recommendation") not in {"pass", "warn", "fail"}:

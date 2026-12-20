@@ -1,4 +1,4 @@
-"""Score values shared by database persistence and Compass skill facts."""
+"""Score values shared by evaluation reports and downstream skill facts."""
 
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ if TYPE_CHECKING:
 
 
 def check_score(step: StepResult, gate: GateResult | None) -> float | None:
-    """Return exactly the score stored in check_results, including unavailable evidence."""
+    """Return the measured score, or None when evaluation did not complete."""
     if step.status != "completed" or (gate and gate.details.get("scoring_unavailable")):
         return None
     value = gate.score if gate else step.details.get("overall_score")
@@ -22,7 +22,7 @@ def check_score(step: StepResult, gate: GateResult | None) -> float | None:
 
 
 def score_100(value: float | None) -> float | None:
-    """Match latest_skill_scorecards: ROUND(CAST(100 * score AS NUMERIC), 1)."""
+    """Convert a unit score to a percentage rounded half up to one decimal place."""
     if value is None or isinstance(value, bool) or not math.isfinite(value):
         return None
     if not 0 <= value <= 1:

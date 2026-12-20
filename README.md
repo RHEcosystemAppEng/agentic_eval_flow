@@ -25,26 +25,29 @@ abeval --version
 Install the optional capabilities you need:
 
 ```sh
-uv tool install '.[llm,runner,storage,observability]'
+uv tool install '.[llm,runner,observability]'
 ```
 
 | Extra | Capability |
 |---|---|
 | `llm` | Advisory skill and submission reviews |
 | `runner` | Pinned Harbor, Kubernetes client, and evaluation model clients |
-| `storage` | PostgreSQL and S3-compatible storage clients |
 | `observability` | OpenTelemetry OTLP tracing |
 | `all` | All runtime capabilities |
 | `dev` | Tests, coverage, and lint |
 
-The base installation includes full Tier 1: structure validation, Cisco security
+The base installation includes the core Tier 1 checks for structure validation, Cisco security
 scanning, and harness-eval quality/security scanning. Run it locally without
 images, a cluster, model credentials, or separate scanner installations. The
 trial agent runtime and AEH installation are needed only for Tier 2.
 
+For the two additional security observations, the runner image supplies
+Skillsaw and SkillSpector. Local installations need both executables on
+`PATH` for those measurements. [Scanner setup](Docs/cli.md#tier-1-scanners)
+
 ## External AEH runtime
 
-Tier 2 uses Agent Eval Harness v1.57.1 with the [judge backport](Docs/images.md#dependency-ownership) applied by the runtime installer and images.
+Tier 2 uses Agent Eval Harness v1.73.0 with the [judge compatibility patch](Docs/images.md#dependency-ownership) applied by the runtime installer and images.
 Install it once in an isolated environment:
 
 ```sh
@@ -54,9 +57,9 @@ abeval runtime check
 
 The installer needs Git, network access, and a Python >=3.12 interpreter with
 venv/pip support. It pins AEH to commit
-`8a15a8b687b5561903827805eaae8b438bde9954` and Harbor to `0.25.0`. The default
-installation lives under `$XDG_CACHE_HOME/abeval/aeh/<commit>` (or
-`~/.cache/abeval/aeh/<commit>`). Dependency resolution follows upstream's declared
+`56c620bae0abe89a19833abb73ad053b8a5e5797` and Harbor to `0.25.0`. The default
+installation lives under `$XDG_CACHE_HOME/abeval/aeh/<commit>-<patch-hash>` (or
+`~/.cache/abeval/aeh/<commit>-<patch-hash>`). Dependency resolution follows upstream's declared
 requirements with the supported Harbor pin. Existing directories are never
 replaced; failed installations are removed so installation can be retried.
 
@@ -84,21 +87,21 @@ Single-skill execution remains `abeval run --skill-id <pack>/<skill> --source .`
 To evaluate an explicit list in order, use:
 
 ```sh
-abeval batch --source . --tiers 1,2 --persist postgres,s3 \
+abeval batch --source . --tiers 1,2 \
+  --revision "$(git rev-parse HEAD)" --trial-image "$ABEVAL_TRIAL_IMAGE" \
   --output /workspace/batch --timeout-retries 1 \
   --skill-ids rh-sre/cve-validation rh-sre/cve-impact
 ```
 
 Each skill uses the existing workflow, including its complete configured plugin
-skills tree, mock MCP fixtures, control/treatment configuration, report generation,
-and persistence. The next skill starts after the current workflow finishes.
+skills tree, mock MCP fixtures, control/treatment configuration and report generation. The next skill starts after the current workflow finishes.
 Separate CLI or pipeline invocations may run concurrently.
 
 `--timeout-retries` (or `ABEVAL_TIMEOUT_RETRIES`) allows 0–5 additional attempts,
 default 1, for a timed-out AEH execution arm. Both command deadlines and native
 Harbor trial timeouts qualify. Verdict failures and other runtime failures do not.
-A completed control arm is retained when treatment times out. Scans, reviews,
-reporting, and publication are not repeated by an arm retry. The local process
+A completed control arm is retained when treatment times out. An arm retry leaves
+completed scans and reviews intact. Reporting runs once. The local process
 group is stopped and only pods named by this invocation's persisted Harbor trial
 configs are deleted, with UID preconditions; deletion must finish before retry.
 If cleanup cannot be confirmed, no later skill is started.
@@ -108,9 +111,9 @@ The batch directory contains atomic `batch.json` progress and isolated
 incomplete. Timeout attempt histories and partial outputs are retained under the
 skill's reports. Do not configure whole-batch Tekton retries: completed skills
 would run again. An intentional rerun uses a new output directory and an explicit
-list of skills. Existing `abeval publish --run-dir ...` retries publication only.
+list of skills.
 Batch output must be outside the source root or under its excluded `.abeval/`.
-An empty `--skill-ids` list succeeds without evaluating or publishing any skill.
+An empty `--skill-ids` list succeeds without evaluating any skill.
 
 ## Two tiers
 
@@ -121,6 +124,20 @@ An empty `--skill-ids` list succeeds without evaluating or publishing any skill.
 `skip_quality_review: true`, runs single or pairwise evaluation through Harbor,
 and aggregates results. Submission review is separate from agent execution and
 from the judges configured in evaluation YAML.
+
+For uplift, run both arms. The CLI uses the mode in `metadata.yaml`. If that
+field is absent, either arm filename selects pairwise mode and both files
+are required. A submission with only `eval.yaml` runs in single mode.
+When a submission provides both options, try a single run without editing it.
+
+```sh
+# From the catalog root with the AEH runtime installed
+abeval validate submission submissions/rh-sre/system-context --aeh-mode single
+abeval plan --source . --skill-id rh-sre/system-context --tiers 2 --aeh-mode single
+```
+
+Single mode uses the models and judges in `eval.yaml` and produces no uplift.
+Use the same flag on `run` or `batch` to execute the selected mode.
 
 ```sh
 abeval validate skill ./pack/skills/my-skill
@@ -139,8 +156,8 @@ abeval run ./pack/skills/my-skill --tiers 1,2 \
 (default: `1`); `ABEVAL_N_CONCURRENT` can set the same value. The workload
 cluster must have capacity for the requested number of trial pods.
 
-Tier 1 is the default. Available credentials never enable model calls or
-publication by themselves. A blocking Tier 1 failure skips Tier 2 while preserving
+Tier 1 is the default. Available credentials never enable model calls by themselves.
+A blocking Tier 1 failure skips Tier 2 while preserving
 reports. `--continue-on-tier1-failure` requests evaluation despite those findings
 and retains the failed Tier 1 verdict. Required scanner failures are runtime
 errors, not clean scans. Submission-review findings are advisory unless the
@@ -159,7 +176,7 @@ For the complete, grouped list of flags, environment variables, defaults, aliase
 requirements, and command-specific options, see the [CLI reference](Docs/cli.md).
 Podman/Docker scanning remains an [optional mode](Docs/cli.md#tier-1-scanners).
 
-Workflow commands (`run`, `plan`, `doctor`, `init`) accept `ABEVAL_*` variables
+Workflow commands (`run`, `batch`, `plan`, `doctor`, `init`) accept `ABEVAL_*` variables
 alongside flags. Flags take precedence. Evaluation definitions, cases, and judges
 remain in submission files. The CLI discovers `submissions/<pack>/<skill>` for
 the standard `<pack>/skills/<skill>` layout; use `--submission` for other layouts.
@@ -221,63 +238,47 @@ through standard SDK/OS settings, including `SSL_CERT_FILE` and
 
 Verification is enabled by default. For the internal evaluation environment,
 `--insecure-ssl` / `ABEVAL_INSECURE_SSL=true` restores the previous TLS bypass
-for agent calls, Python judges/reviews, and the PostgreSQL TLS route. The legacy
+for agent calls, Python judges and reviews. The legacy
 `AEH_INSECURE_SSL=1` alias is supported. Native task startup environment carries
 the Node and Python settings into the pod; an opt-in Python startup hook handles
 upstream AEH HTTP clients in isolated subprocesses and the trial image. It does
-not alter the Kubernetes client's verified urllib3 transport. S3 retains its
-separate `--no-s3-verify-tls` / `MINIO_INSECURE_SSL` setting.
+not alter the Kubernetes client's verified urllib3 transport.
 
-## Reports and persistence
+## Reports and attested evidence
 
 A run creates an isolated source copy and saves evidence under
 `.abeval/runs/<run-id>/` by default. `--output` selects a new directory. Existing
 run directories are not overwritten, and concurrent writers are rejected.
-Reports are produced independently of publication and retained after failures.
+Reports remain available after failures.
 
 | Artifact | Contents |
 |---|---|
-| `run.json` | Versioned configuration, source identity, step outcomes, artifact paths, publication results |
+| `run.json` | Versioned configuration, source identity, step outcomes and artifact paths |
 | `reports/scorecard.json`, `scorecard.md` | Gate results and policy recommendation |
 | `reports/certification.json` | Certification levels and checks |
 | `reports/report.html` | Skill-level report with 0–100 category scores, scanner findings, and case details |
 | `reports/score-overview.svg`, `reports/evidence.html` | Score graphic and browsable report evidence index |
 | `reports/report.json`, `report.md` | Machine-readable and Markdown AEH results when evaluation ran |
 | Scanner JSON/SARIF and logs | Static evidence, including failed scans |
+| `reports/skill-review.json` | Advisory SKILL.md review when requested |
+| `reports/skillsaw.json`, `reports/skillspector.json` | Raw scanner output. Check completion in `run.json` before interpreting it. |
 | `reports/_ai_review.json` | Submission review and usage metrics when requested |
 
-Execution status, policy verdict, and publication status are separate. A failed
-upload does not change the skill's evaluation verdict. Selected persistence
-failures fail the command by default; `--no-persistence-required` makes them
-advisory. Each destination is attempted independently, including on failed runs.
+To regenerate a report from the recorded evidence, run
+`abeval report --run-dir ".abeval/runs/$RUN_ID"` with the same CLI version.
 
-```sh
-export ABEVAL_DATABASE_URL='postgresql+psycopg://...'
-export ABEVAL_S3_ENDPOINT=https://minio.example
-export ABEVAL_S3_ACCESS_KEY='...'
-export ABEVAL_S3_SECRET_KEY='...'
-
-RUN_ID="local-$(date +%Y%m%d-%H%M%S)"
-abeval run ./pack/skills/my-skill --tiers 1 --run-id "$RUN_ID" \
-  --output ".abeval/runs/$RUN_ID" --revision "$(git rev-parse HEAD)" --persist postgres,s3
-abeval publish --run-dir ".abeval/runs/$RUN_ID" --persist postgres,s3
-abeval report --run-dir ".abeval/runs/$RUN_ID"
-```
-
-PostgreSQL schema v2 stores plugin/skill evaluation history, tier/check results,
-findings, both arms' case/judge scores, pairwise outcomes, certification, metrics,
-and S3 artifact references. It requires a fresh database and a full source commit
-SHA. Latest-per-skill views provide plugin summaries and score drill-down; see
-[the evidence schema and query examples](Docs/persistence.md#postgresql-evidence-schema-v2).
-Retries update a run without duplicating it. S3 stores reports and the run manifest
-under `<plugin>/<skill>/<run-id>/`; source copies and kubeconfigs are excluded.
-Konflux attaches OCI evidence. A separate post-build scenario verifies that
-evidence before publishing facts to Compass. [Konflux evidence handoff](Docs/konflux-integration-guide.md#from-a-prepared-package-to-signed-evidence)
+Konflux attaches the reports to the built image. Tekton results carry the compact
+skill scores and evidence digest into the build attestation. The separate Compass
+scenario verifies this evidence. A future PostgreSQL importer can consume the
+same handoff and retrieve detailed reports from OCI. CLI 0.8 removes direct
+publication, storage credentials and the storage extra. Start a new run when
+upgrading from 0.7, and finish existing runs with their original CLI.
+[Konflux evidence handoff](Docs/konflux-integration-guide.md#from-a-prepared-package-to-signed-evidence)
 
 The CLI writes structured JSON to stdout and execution diagnostics to stderr.
 
-Exit codes: `0` success; `1` blocking findings; `2` invalid invocation or
-configuration; `3` required runtime or publication failure. Advisory findings
+The CLI returns `0` for success, `1` for blocking findings, `2` for invalid
+configuration, `3` for required runtime failures, and `130` for interruption. Advisory findings
 remain visible in reports without failing the command.
 
 ## Container phases
@@ -295,8 +296,7 @@ abeval phase report --run-dir /workspace/run
 
 All phase containers must mount the run and authored source at the manifest's
 absolute paths. Runtime credentials are read from the current environment.
-A phase with existing evidence is not rerun implicitly. Publishing can be retried
-without repeating checks or trials. The installed `abeval` command is the application entry point.
+A phase with existing evidence is not rerun implicitly. The installed `abeval` command is the application entry point.
 
 ## Development
 
@@ -307,5 +307,5 @@ uv build
 ```
 
 See the [CLI reference](Docs/cli.md), [architecture](Docs/architecture.md), [submission formats](Docs/submission-formats.md),
-[image builds](Docs/images.md), [persistence](Docs/persistence.md), and
+[image builds](Docs/images.md), and
 [Konflux integration](Docs/konflux-integration-guide.md).

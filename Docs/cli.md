@@ -12,9 +12,6 @@ abeval run ./pack/skills/my-skill --source . --tiers 1
 # Inspect configuration before running both tiers.
 abeval plan ./pack/skills/my-skill --source . --tiers 1,2
 abeval doctor ./pack/skills/my-skill --source . --tiers 1,2
-
-# Publish an existing run without repeating evaluation.
-abeval publish --run-dir .abeval/runs/<run-id> --persist postgres,s3
 ```
 
 Tier 2 also needs an [AEH runtime](../README.md#external-aeh-runtime), a pullable
@@ -27,7 +24,10 @@ models, thresholds, and MCP fixtures.
 
 | Command | Purpose and command-specific options |
 |---|---|
-| `run [skill]` | Execute selected tiers and publish when requested. |
+| `run [skill]` | Execute selected tiers and write reports. |
+| `batch --skill-ids ...` | Evaluate an ordered catalog inventory and retain a run for each skill. |
+| `batch-package` | Package batch evidence in `reports.tar.gz`, optionally binding it to a Component manifest and image. |
+| `batch-results` | Check the batch against the requested inputs, then emit Tekton results and the gate status. |
 | `plan [skill]` | Show resolved non-secret configuration and operations; no execution. |
 | `doctor [skill]` | Check dependencies and cluster permissions; `--offline` skips cluster access. No models or trial pods are started. |
 | `init [skill]` | Create a run manifest for separate container phases. |
@@ -36,7 +36,6 @@ models, thresholds, and MCP fixtures.
 | `runtime check` | Check an installation; accepts `--aeh-root` and `--aeh-python` or their environment variables below. |
 | `phase NAME --run-dir DIR` | Execute one selected phase once; `--if-selected` skips a phase absent from the saved plan. Names: `prepare`, `structure`, `security`, `quality`, `skill-review`, `submission`, `submission-review`, `evaluate`, `report`. |
 | `report --run-dir DIR` | Regenerate reports from saved evidence. |
-| `publish --run-dir DIR` | Publish saved evidence; accepts `--persist`, `--database-url`, `--s3-endpoint`, `--s3-bucket`, and `--[no-]persistence-required`. |
 
 Global options are optional: `--help` / `-h`, `--version`, and `--verbose`
 (before the command). Every command also accepts `--help`.
@@ -48,6 +47,13 @@ Command-specific options such as `--run-dir`,
 
 | Command | Argument / flag | Required? |
 |---|---|---|
+| `batch` | `--skill-ids` | Required. An empty inventory is allowed. |
+| `batch-package`, `batch-results` | `--batch-dir` | Required. Use the directory containing `batch.json`. |
+| `batch-package` | `--component-manifest` | Supply the trusted manifest with `--image-url` and `--image-digest` to include `component-evaluation.json`. |
+| `batch-results` | `--skill-ids`, `--revision`, `--tiers`, `--results-dir` | Required. Match the original batch inventory, revision and tiers. |
+| `batch-results` | `--fail-on-non-success` | The gate defaults to `true`. Use `false` for report-only consumers. |
+| `batch-results` | `--image-url`, `--image-digest`, `--artifact-file` | For attached evidence, supply the same image URL, its `sha256:…` digest and the attachment receipt JSON with `uri` and `digest`. |
+| `validate submission` | `--aeh-mode` | Optional. Choose `single` or `pairwise`. |
 | `doctor` | `--offline` | Optional; skip cluster checks. |
 | `validate` | `skill` / `submission`, `PATH` | Required. |
 | `validate` | `--output` | Optional. |
@@ -55,12 +61,11 @@ Command-specific options such as `--run-dir`,
 | `runtime check` | `--aeh-root`, `--aeh-python` | Optional; installation is auto-discovered. |
 | `phase` | `NAME`, `--run-dir` | Required. |
 | `phase` | `--if-selected` | Optional. |
-| `report`, `publish` | `--run-dir` | Required. |
-| `publish` | `--persist`, `--database-url`, `--s3-endpoint`, `--s3-bucket`, `--[no-]persistence-required` | Optional overrides of the saved run. Selected destinations still require their configuration below. |
+| `report` | `--run-dir` | Required. |
 
 ## Configuration rules
 
-The tables below apply to **`run`, `plan`, `doctor`, and `init`**. Explicit flags
+The tables below apply to `run`, `plan`, `doctor`, `init` and `batch`. Batch uses its own skill selection. Explicit flags
 win over `ABEVAL_*` variables, followed by the listed aliases in order, then the
 default. Empty environment values are treated as unset. There is no automatic
 `.env` loading by the CLI; supply variables in its process environment.
@@ -68,7 +73,7 @@ default. Empty environment values are treated as unset. There is no automatic
 Boolean flags use `--name` / `--no-name`; their environment values accept
 `true/false`, `1/0`, `yes/no`, or `on/off`. For example,
 `--no-skill-review` overrides `ABEVAL_SKILL_REVIEW=true`.
-Credentials alone do not enable optional reviews or publication.
+Credentials alone do not enable optional reviews.
 
 **Required?** describes whether you must supply a setting. A required setting
 can come from its flag or environment variable. “When …” means required only for
@@ -80,13 +85,14 @@ that capability. Defaults and submission discovery make most flags optional.
 |---|---|---|---|
 | `skill` (positional) | `ABEVAL_SKILL` | Current directory; must contain `SKILL.md`. | Optional. |
 | `--skill-id` | `ABEVAL_SKILL_ID` | Alternative to a skill path: `<pack>/<skill>` resolves under `--source/<pack>/skills/<skill>`. | Optional. |
-| `--source` | `ABEVAL_SOURCE` | Nearest enclosing Git root, otherwise the skill directory. Must contain the skill and submission. | Optional. |
+| `--source` | `ABEVAL_SOURCE` | With a skill path, the nearest enclosing Git root or the skill directory. With catalog IDs, the current directory. Must contain the skill and submission. | Optional. |
 | `--submission` | `ABEVAL_SUBMISSION` | Discover `submissions/<pack>/<skill>` for `<pack>/skills/<skill>`; otherwise supply a path. | When Tier 2 cannot discover the submission. |
+| `--aeh-mode` | — | `pairwise` compares both arms for uplift. `single` runs `eval.yaml` only. | Optional override for submission validation and Tier 2 workflows. Defaults to submission metadata, then filenames. |
 | `--tiers` | `ABEVAL_TIERS` | `1`; choices: `1`, `2`, `1,2` (sequential). | Optional. |
 | `--output` | `ABEVAL_OUTPUT` | `.abeval/runs/<run-id>` under the current directory; must be a new directory outside the skill and submission. | Optional. |
 | `--run-id` | `ABEVAL_RUN_ID` | Generated UTC timestamp plus random suffix; explicit IDs use letters, digits, `.`, `_`, `-`, start with a letter/digit, and are at most 101 characters. | Optional. |
-| `--revision` | `ABEVAL_REVISION` | `unknown`; source revision recorded in reports. PostgreSQL requires a full commit SHA. | When publishing to PostgreSQL. |
-| `--plugin-name` | `ABEVAL_PLUGIN_NAME` | Inferred from the catalog path or submission `plugin_name`. | For PostgreSQL when no plugin can be inferred. |
+| `--revision` | `ABEVAL_REVISION` | `unknown`; source revision recorded in reports. | Use the full commit SHA for CI evidence. |
+| `--plugin-name` | `ABEVAL_PLUGIN_NAME` | Inferred from the catalog path or submission `plugin_name`. | Optional override. |
 | `--built-image-ref` | `ABEVAL_BUILT_IMAGE_REF` | Evaluated content image as `repository@sha256:<digest>`; separate from the trial image. | When a built content image is available. |
 | `--[no-]continue-on-tier1-failure` | `ABEVAL_CONTINUE_ON_TIER1_FAILURE` | `false`; continue to Tier 2 while retaining Tier 1 failures. | Optional. |
 | `--command-timeout` | `ABEVAL_COMMAND_TIMEOUT` | `7200` seconds per external command; positive integer. | Optional. |
@@ -104,6 +110,19 @@ that capability. Defaults and submission discovery make most flags optional.
 Local execution is the default and uses the scanners installed alongside
 `abeval`, including with `uv tool install`; scanner commands do not need to be
 exposed on your shell's PATH. Command overrides select custom executables.
+The security step also invokes `skillsaw` and `skillspector` on the orchestrator's
+`PATH`, including when the main scanners run in containers. The runner image
+includes them. To collect the same evidence locally, install them separately.
+
+```sh
+uv tool install 'skillsaw==0.23.0'
+uv tool install 'skillspector==2.13.7'
+```
+
+A missing executable or incomplete scan leaves its observation unavailable.
+`doctor` checks the primary scanners. Check the optional scanner status in
+`run.json` under the security step's `details.advanced_scans`.
+
 See [scanner upgrade compatibility](scanner-upgrade.md) for the 8.0.1 rule mapping
 and the retained quality/security report contract.
 
@@ -135,11 +154,20 @@ abeval run ./pack/skills/my-skill --scanner-runtime podman \
 | `--agent-api-key` | `ABEVAL_AGENT_API_KEY` | Local orchestration credential passed to AEH; does not create a workload Secret. | Optional. |
 | `--judge-base-url` | `ABEVAL_JUDGE_BASE_URL` | Suite-level judge endpoint, including pairwise comparison. | Optional. |
 | `--judge-api-key` | `ABEVAL_JUDGE_API_KEY` | Local suite-level judge credential. | Optional. |
-| `--[no-]insecure-ssl` | `ABEVAL_INSECURE_SSL` | `false`; opt in to the legacy TLS bypass for evaluation HTTP clients and the database route. Kubernetes API TLS stays verified; S3 has its own flag. | Optional. |
+| `--[no-]insecure-ssl` | `ABEVAL_INSECURE_SSL` | `false`; opt in to the legacy TLS bypass for evaluation HTTP clients. Kubernetes API TLS stays verified. | Optional. |
 
 Review, trial execution, and evaluation judging are separate model operations.
 Tier 2 agents and judges need their provider credentials; the endpoint/key flags
 are optional overrides of provider configuration and workload Secret settings.
+Pairwise submission reviews include the resolved control configuration and a
+unified diff for treatment when shorter than the full treatment YAML. Both
+trial arms still run with their complete resolved configurations. The reviewer
+samples the first three cases in name order. AEH executes the entire dataset.
+
+Both advisory reviews allow up to 16,384 completion tokens per request. The
+client uses a 240-second timeout and retries transient API errors once.
+A truncated response is recorded as an error without resending the prompt.
+
 For an OpenAI-compatible gateway, review and suite-level judge URLs normally end
 in `/v1`; Claude's Anthropic-compatible agent URL normally uses the gateway root.
 Use environment variables for credentials so they do not appear in command history.
@@ -148,7 +176,6 @@ Use environment variables for credentials so they do not appear in command histo
 
 | Flag | Environment variable | Default / meaning | Required? |
 |---|---|---|---|
-| `--backend` | `ABEVAL_BACKEND` | `kubernetes` (only supported backend). | Optional. |
 | `--kubeconfig` | `ABEVAL_KUBECONFIG` | Explicit workload kubeconfig; otherwise in-cluster credentials or the default kubeconfig. | Optional. |
 | `--kube-context` | `ABEVAL_KUBE_CONTEXT` | Selected kubeconfig's current context unless overridden; does not change the user's config. | Optional. |
 | `--namespace` | `ABEVAL_NAMESPACE` | Kubeconfig context namespace or in-cluster namespace, then `default`. | Optional. |
@@ -159,26 +186,15 @@ Use environment variables for credentials so they do not appear in command histo
 | `--aeh-python` | `ABEVAL_AEH_PYTHON` | Installation's sibling `.venv/bin/python` if present, otherwise the CLI's interpreter. | Optional. |
 | `--score-script` | `ABEVAL_SCORE_SCRIPT` | External AEH installation's `score.py`; override for pairwise aggregation. | Optional. |
 
+The workload backend is Kubernetes. Older launchers can still pass
+`--backend kubernetes` or `ABEVAL_BACKEND=kubernetes`.
+`doctor --offline` checks the selected AEH interpreter, the local Kubernetes
+client, and required configuration. It skips cluster calls.
+
 The workload Secret uses native SDK names, such as `ANTHROPIC_API_KEY` and
 `OPENAI_API_KEY`, plus endpoint settings as needed. Local credentials are not
 copied into it. Mock server configuration comes from submission fixtures;
 only fixture-backed MCP servers are registered in trials.
-
-### Persistence (opt-in)
-
-| Flag | Environment variable | Default / meaning | Required? |
-|---|---|---|---|
-| `--persist` | `ABEVAL_PERSIST` | Disabled; comma-separated `postgres,s3`. | Optional. |
-| `--[no-]persistence-required` | `ABEVAL_PERSISTENCE_REQUIRED` | `true`; selected publication failures fail the command. | Optional. |
-| `--database-url` | `ABEVAL_DATABASE_URL` | PostgreSQL URL, e.g. `postgresql+psycopg://user:password@host/db`. | When `postgres` is selected. |
-| `--database-tls-route-host` | `ABEVAL_DATABASE_TLS_ROUTE_HOST` | Optional verified PostgreSQL TLS passthrough route on port 443; database URL must use loopback. | Optional. |
-| `--s3-endpoint` | `ABEVAL_S3_ENDPOINT` | S3/MinIO endpoint URL. | When `s3` is selected. |
-| `--s3-bucket` | `ABEVAL_S3_BUCKET` | `ab-eval-reports`. | Optional. |
-| `--s3-access-key` | `ABEVAL_S3_ACCESS_KEY` | S3 credential. | When `s3` is selected. |
-| `--s3-secret-key` | `ABEVAL_S3_SECRET_KEY` | S3 credential. | When `s3` is selected. |
-| `--[no-]s3-verify-tls` | `ABEVAL_S3_VERIFY_TLS` | `true`; verify S3 TLS certificates. | Optional. |
-
-See [persistence](persistence.md) for stored artifacts and retry behavior.
 
 <details>
 <summary>Existing environment aliases</summary>
@@ -203,15 +219,6 @@ value wins.
 | `ABEVAL_JUDGE_BASE_URL` | `OPENAI_BASE_URL` |
 | `ABEVAL_JUDGE_API_KEY` | `OPENAI_API_KEY` |
 | `ABEVAL_INSECURE_SSL` | `AEH_INSECURE_SSL` |
-| `ABEVAL_DATABASE_URL` | `DATABASE_URL` |
-| `ABEVAL_DATABASE_TLS_ROUTE_HOST` | `DB_TLS_ROUTE_HOST` |
-| `ABEVAL_S3_ENDPOINT` | `MINIO_ENDPOINT` |
-| `ABEVAL_S3_ACCESS_KEY` | `MINIO_ACCESS_KEY`, `AWS_ACCESS_KEY_ID` |
-| `ABEVAL_S3_SECRET_KEY` | `MINIO_SECRET_KEY`, `AWS_SECRET_ACCESS_KEY` |
-
-`MINIO_INSECURE_SSL=true` means `ABEVAL_S3_VERIFY_TLS=false`. An explicit
-`--[no-]s3-verify-tls` or `ABEVAL_S3_VERIFY_TLS` takes precedence for new runs.
-
 </details>
 
 <details>
@@ -220,7 +227,7 @@ value wins.
 | Variable | Purpose |
 |---|---|
 | `XDG_CACHE_HOME` | Parent of the managed AEH cache; defaults to `~/.cache`. |
-| `OTEL_EXPORTER_OTLP_ENDPOINT` | Enable OTLP/gRPC tracing for `run`, `phase`, `report`, and `publish`; install the `observability` extra. |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | Enable OTLP/gRPC tracing for `run`, `batch`, `phase` and `report`; install the `observability` extra. |
 | `OTEL_SERVICE_NAME` | Trace service name; default `abevalflow`. |
 | `AGENT_EVAL_K8S_SERVICE_ACCOUNT` | Native AEH trial service account; useful for image-pull credentials. No CLI flag. |
 | `SSL_CERT_FILE` | Trusted CA bundle for Python clients; must exist in each process/container using it. |
@@ -237,53 +244,54 @@ Kubernetes service discovery variables are supplied by Kubernetes automatically.
 
 ## Existing runs and exit codes
 
-`phase`, `report`, and `publish` load saved configuration from `--run-dir`.
-They refresh credentials from the current environment. They also accept current
-`ABEVAL_DATABASE_TLS_ROUTE_HOST` / `DB_TLS_ROUTE_HOST`,
-`ABEVAL_S3_ENDPOINT` / `MINIO_ENDPOINT`, `ABEVAL_S3_BUCKET`,
-`ABEVAL_S3_VERIFY_TLS` / `MINIO_INSECURE_SSL`, and
-`ABEVAL_PERSISTENCE_REQUIRED` settings.
-Other workflow options remain as recorded. For `publish`, its explicit flags
-listed above take precedence; `--persist` overrides saved destinations
-(`ABEVAL_PERSIST` does not). It has no credential flags or `--s3-verify-tls` flag;
-use the environment for those settings. `--run-dir` always requires a flag.
+`phase` and `report` load the configuration saved in `--run-dir` and refresh
+model credentials from the current environment. Use the version that created
+the run. CLI 0.8 removes the publication command and storage options.
 
-JSON results go to stdout; diagnostics go to stderr. Exit codes describe the
-whole run, so a successful publication retry can still return a failure code
-from earlier scan or evaluation evidence.
+JSON results go to stdout and diagnostics go to stderr. The exit status covers
+the entire run, including failures from earlier phases.
 
 | Code | Meaning |
 |---|---|
 | `0` | Success. |
 | `1` | Blocking policy findings. |
 | `2` | Invalid invocation or configuration. |
-| `3` | Required runtime or publication failure. |
+| `3` | Required runtime failure. |
+| `130` | Interrupted execution. Partial evidence is retained. |
 
-## Sequential batch commands (0.4.0)
+## Sequential batch commands
 
-`abeval batch` accepts the same runtime, tier, review, and persistence flags as
+`abeval batch` accepts the same runtime, tier and review flags as
 `abeval run`, plus required `--skill-ids` followed by zero or more unique catalog
 IDs. Do not combine it with a positional skill, `--skill-id`, or `--submission`.
 Each skill discovers its own submission and calls the existing workflow once.
 `--timeout-retries` / `ABEVAL_TIMEOUT_RETRIES` selects 0–5 additional AEH arm
 attempts after a command or native trial timeout (default 1). Other failures are
 not retried. `--command-timeout` remains the per-external-command deadline.
-Retry evidence is retained; scans/reviews/reporting/persistence are not repeated.
+Retry evidence is retained; scans/reviews/reporting are not repeated.
 Unconfirmed workload cleanup stops the batch rather than starting more trials.
 
 ```sh
-abeval batch --source . --tiers 1,2 --persist postgres,s3 \
+REVISION=$(git rev-parse HEAD)
+abeval batch --source . --tiers 1,2 \
+  --trial-image "$ABEVAL_TRIAL_IMAGE" --revision "$REVISION" \
   --output /workspace/batch --skill-ids rh-sre/cve-validation rh-sre/cve-impact
 abeval batch-package --batch-dir /workspace/batch
 abeval batch-results --batch-dir /workspace/batch --revision "$REVISION" \
-  --tiers 1,2 --persist postgres,s3 --results-dir /workspace/results \
+  --tiers 1,2 --results-dir /workspace/results \
   --skill-ids rh-sre/cve-validation rh-sre/cve-impact
 ```
 
+For Component evidence, pass the manifest and image arguments described above.
+Konflux attaches the archive between packaging and result emission. The result
+includes a compact score projection and the digest of the detailed report.
+The separate publication scenario verifies the attestation before reading
+the detailed observations, including uplift. See [Component scores](component-score-evidence.md).
+
 `batch-package` archives batch.json plus every available skill's run.json and
-reports. `batch-results` validates revision, selection, completed child evidence,
-tiers, and persistence destinations, writes `summary.json`, and emits standard
-Konflux result files. It gates Tier 1 and required publication; Tier 2 remains
+reports. `batch-results` validates revision, selection, completed child evidence
+and tiers, writes `summary.json`, and emits standard
+Konflux result files. It gates Tier 1 and requested OCI attachment; Tier 2 remains
 informational. Missing or malformed selected evidence is ERROR. Large per-skill
 outcomes stay in the summary, not Tekton result arrays. Registry attachment is
 performed by Konflux and supplied as an attachment receipt. Report-only consumers
@@ -292,4 +300,4 @@ may select `--fail-on-non-success false`; the default is true.
 Batch exit codes are 0 (all workflows passed), 1 (completed policy failure),
 2 (invalid batch options), 3 (runtime/item failure), or 130 (interruption).
 The shared task finalizes evidence after nonzero batch exit and applies its
-separate Tier 1/publication gates. Configuration errors are isolated per skill.
+separate Tier 1/OCI attachment gates. Configuration errors are isolated per skill.

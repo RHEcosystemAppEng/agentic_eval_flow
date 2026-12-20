@@ -4,16 +4,13 @@ from pathlib import Path
 
 import pytest
 import yaml
-from sqlalchemy import create_engine, text
 
 from abevalflow.certification import compute_certification
-from abevalflow.persistence.service import publish
 from abevalflow.report import AnalysisResult
 from abevalflow.results.run import write_json
-from abevalflow.schemas import PushFactsConfig
 from abevalflow.scorecard import Scorecard
 from abevalflow.scorecard_values import score_100
-from abevalflow.skill_facts import build_skill_facts
+from abevalflow.skill_facts import build_scorecard_facts
 from abevalflow.skill_structure import validate_skill_structure
 from abevalflow.validation.quality import RULES
 
@@ -21,85 +18,96 @@ from abevalflow.validation.quality import RULES
 def inputs(config):
     reports = config.output / "reports"
     card = Scorecard.model_validate_json((reports / "scorecard.json").read_text())
-    card.policy.push_facts = PushFactsConfig(
-        endpoint="https://compass.example/api/soundcheck/facts/",
-        entity_ref="airesource:ai5-marketplace/demo",
-        fact_ref_prefix="ai5-marketplace:default/",
-        bearer_token="test-token",
-    )
     report = AnalysisResult.model_validate_json((reports / "report.json").read_text())
     return card, report
 
 
-def test_evidence_matches_database_scores_and_not_pairwise_gate(pipeline_evidence):
-    config, result, url = pipeline_evidence
+def test_evidence_matches_scorecard_and_not_pairwise_gate(pipeline_evidence):
+    config, result = pipeline_evidence
     card, report = inputs(config)
     card.gates[0].score = 0.7355
     card.gates[1].score = 0.75655
     card.certification = compute_certification(gates=card.gates)
     write_json(config.output / "reports/scorecard.json", card.model_dump(mode="json"))
-    config.persist = ("postgres",)
-    config = type(config).model_validate(config.model_dump() | {"database_url": url})
-    assert [s.status for s in publish(config, result)] == ["completed"]
-    facts = build_skill_facts(card, result, report)
-    by_id = {f["factRef"].split("/")[-1]: f for f in facts}
-    with create_engine(url).connect() as conn:
-        row = conn.execute(text("SELECT * FROM latest_skill_scorecards")).mappings().one()
+    facts = build_scorecard_facts(card, result, report)
+    by_id = facts
     expected = {
-        "basic-security-validation": row["security_scan_score_100"],
-        "advanced-security-validation": row["security_scan_score_100"],
-        "content-quality-review": row["quality_scan_score_100"],
-        "instruction-quality": row["quality_scan_score_100"],
-        "enterprise-behavioral-evaluation": row["behavior_score_100"],
+        "basic-security-validation": 73.6,
+        "advanced-security-validation": 73.6,
+        "content-quality-review": 75.7,
+        "instruction-quality": 75.7,
+        "enterprise-behavioral-evaluation": 90,
     }
     for check_id, value in expected.items():
-        data = by_id[check_id]["data"]
+        data = by_id[check_id]
         assert data["value"] == float(value)
         assert data["available"] is True
         assert data["run_id"] == result.run_id
         assert data["source_revision"] == result.source_revision
-    assert by_id["enterprise-behavioral-evaluation"]["data"]["value"] == 90
-    assert row["pairwise_win_rate_pct"] == 50
-    structure = by_id["valid-skill-structure"]["data"]
+    assert by_id["enterprise-behavioral-evaluation"]["value"] == 90
+    structure = by_id["valid-skill-structure"]
     assert structure["value"] is True
-    assert sum(f["factRef"].endswith("/valid-skill-structure") for f in facts) == 1
+    assert "valid-skill-structure" in facts
 
 
 def test_missing_evidence_clears_values_instead_of_reusing_old_scores(pipeline_evidence):
-    config, result, _ = pipeline_evidence
+    config, result = pipeline_evidence
     card, _ = inputs(config)
     result.steps = []
-    facts = build_skill_facts(card, result, None)
-    assert len(facts) == 22
-    assert facts[0]["data"]["value"] is False
-    assert all(f["data"]["value"] is None for f in facts[1:])
-    assert all(f["data"]["available"] is False for f in facts)
+    facts = build_scorecard_facts(card, result, None)
+    assert set(facts) == {
+        "advanced-security-validation",
+        "aeh-case-input-validation",
+        "aeh-submission-validation",
+        "allowed-tools-declared",
+        "basic-security-validation",
+        "cisco-hardcoded-secret-scan",
+        "cisco-hidden-unicode-scan",
+        "content-quality-review",
+        "context-cost-within-budget",
+        "enterprise-behavioral-evaluation",
+        "guardrail-override-scan",
+        "host-persistence-scan",
+        "instruction-obfuscation-scan",
+        "instruction-quality",
+        "llm-skill-content-review",
+        "pairwise-performance-uplift",
+        "skill-license-declared",
+        "skill-markdown-lint",
+        "skillmd-security-scan",
+        "skillsaw-security-validation",
+        "skillspector-security-validation",
+        "valid-skill-structure",
+    }
+    assert facts["valid-skill-structure"]["value"] is False
+    assert all(f["value"] is None for k, f in facts.items() if k != "valid-skill-structure")
+    assert all(f["available"] is False for f in facts.values())
 
 
 def test_scan_failure_is_a_score_but_unavailable_scan_is_null(pipeline_evidence):
-    config, result, _ = pipeline_evidence
+    config, result = pipeline_evidence
     card, report = inputs(config)
-    facts = build_skill_facts(card, result, report)
-    assert facts[1]["data"]["value"] == 0
-    assert facts[1]["data"]["available"] is True
+    facts = build_scorecard_facts(card, result, report)
+    assert facts["basic-security-validation"]["value"] == 0
+    assert facts["basic-security-validation"]["available"] is True
     card.gates[0].details["scoring_unavailable"] = True
-    facts = build_skill_facts(card, result, report)
-    assert facts[1]["data"]["value"] is None
-    assert facts[3]["data"]["value"] is None
+    facts = build_scorecard_facts(card, result, report)
+    assert facts["basic-security-validation"]["value"] is None
+    assert facts["advanced-security-validation"]["value"] is None
 
 
 def test_other_skill_report_is_rejected(pipeline_evidence):
-    config, result, _ = pipeline_evidence
+    config, result = pipeline_evidence
     card, report = inputs(config)
     report.submission_name = "another-skill"
     with pytest.raises(ValueError, match="different skill"):
-        build_skill_facts(card, result, report)
+        build_scorecard_facts(card, result, report)
 
 
 def test_compass_rule_refs_and_paths_resolve_against_published_facts(pipeline_evidence):
-    config, result, _ = pipeline_evidence
+    config, result = pipeline_evidence
     card, report = inputs(config)
-    facts = {fact["factRef"]: fact["data"] for fact in build_skill_facts(card, result, report)}
+    facts = build_scorecard_facts(card, result, report)
     path = Path(__file__).parents[1] / "Docs/examples/compass-skill-checks.yaml"
     checks = yaml.safe_load(path.read_text())["checks"]
     assert {check["id"] for check in checks} <= {ref.split("/")[-1] for ref in facts}
@@ -109,7 +117,7 @@ def test_compass_rule_refs_and_paths_resolve_against_published_facts(pipeline_ev
         assert available["operator"] == "equal" and available["value"] is True
         assert available["factRef"] == value["factRef"]
         assert value["path"] == "$.value"
-        data = facts[value["factRef"]]
+        data = facts[value["factRef"].rsplit("/", 1)[1]]
         if check["id"] == "valid-skill-structure":
             assert type(data["value"]) is bool
             assert value["operator"] == "equal" and value["value"] is True
@@ -120,12 +128,12 @@ def test_compass_rule_refs_and_paths_resolve_against_published_facts(pipeline_ev
 
 
 @pytest.mark.parametrize("value, expected", [(0, 0), (1, 100), (0.7345, 73.5), (None, None)])
-def test_numeric_rounding_matches_database_convention(value, expected):
+def test_numeric_rounding_rounds_half_up(value, expected):
     assert score_100(value) == expected
 
 
 def test_scorecard_facts_use_specific_tier1_evidence(pipeline_evidence):
-    config, result, _ = pipeline_evidence
+    config, result = pipeline_evidence
     card, report = inputs(config)
     steps = {step.name: step for step in result.steps}
     steps["structure"].details = validate_skill_structure(config.skill).model_dump(mode="json")
@@ -149,7 +157,7 @@ def test_scorecard_facts_use_specific_tier1_evidence(pipeline_evidence):
     }
 
     def observations():
-        return {fact["factRef"].rsplit("/", 1)[-1]: fact["data"] for fact in build_skill_facts(card, result, report)}
+        return build_scorecard_facts(card, result, report)
 
     facts = observations()
     assert facts["basic-security-validation"]["value"] == facts["advanced-security-validation"]["value"] == 0
@@ -196,7 +204,7 @@ def test_scorecard_facts_use_specific_tier1_evidence(pipeline_evidence):
 
 
 def test_pairwise_uplift_requires_scored_matching_cases(pipeline_evidence):
-    config, result, _ = pipeline_evidence
+    config, result = pipeline_evidence
     card, report = inputs(config)
     report.trials["treatment"] = report.trials["treatment"][:1]
     report.trials["control"] = report.trials["control"][:1]
@@ -204,12 +212,16 @@ def test_pairwise_uplift_requires_scored_matching_cases(pipeline_evidence):
     report.summary.uplift = -1.0
 
     def uplift():
-        return next(
-            f["data"]
-            for f in build_skill_facts(card, result, report)
-            if f["factRef"].endswith("/pairwise-performance-uplift")
-        )
+        return build_scorecard_facts(card, result, report)["pairwise-performance-uplift"]
 
     assert uplift()["value"] == -100.0
+    report.mode = "single"
+    assert uplift()["available"] is False
+    report.mode = "pairwise"
+    submission = next(s for s in result.steps if s.name == "submission")
+    submission.details["case_inputs"] = {"valid": True, "case_count": 2}
+    assert uplift()["available"] is False  # Both arms lost the same case.
+    submission.details["case_inputs"]["case_count"] = 1
+    assert uplift()["available"] is True
     report.trials["control"][0].trial_name = "different-case"
     assert uplift()["available"] is False

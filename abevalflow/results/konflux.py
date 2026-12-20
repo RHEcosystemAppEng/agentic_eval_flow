@@ -69,7 +69,7 @@ def project(steps, required: set[str], label: str) -> dict:
     )
 
 
-def project_run(run: RunResult, skill: str, tiers: set[int], persist: set[str]) -> dict:
+def project_run(run: RunResult, skill: str, tiers: set[int]) -> dict:
     values = {}
     for tier, key, required in [
         (1, "tier1", {"prepare", "structure", "security", "quality", "report"}),
@@ -83,7 +83,6 @@ def project_run(run: RunResult, skill: str, tiers: set[int], persist: set[str]) 
             if tier in tiers
             else outcome("SKIPPED", f"{skill}: Tier {tier} not requested")
         )
-    values["publication"] = project(run.publication, persist, f"{skill} publication")
     return values
 
 
@@ -103,7 +102,7 @@ def aggregate(values: list[dict], label: str) -> dict:
     )
 
 
-def summarize(directory: Path, skills: list[str], revision: str, tiers: set[int], persist: set[str]) -> dict:
+def summarize(directory: Path, skills: list[str], revision: str, tiers: set[int]) -> dict:
     """Validate identity and completeness against caller inputs; never infer success from existence."""
     validate_skills(skills)
     batch = BatchResult.model_validate_json((directory / "batch.json").read_text())
@@ -112,7 +111,6 @@ def summarize(directory: Path, skills: list[str], revision: str, tiers: set[int]
         or [i.skill_id for i in batch.items] != skills
         or not batch.completed_at
         or set(batch.tiers) != tiers
-        or set(batch.persist) != persist
     ):
         raise EvidenceError("Batch identity or completion does not match request")
     items = []
@@ -130,14 +128,13 @@ def summarize(directory: Path, skills: list[str], revision: str, tiers: set[int]
                 or run.source_revision != revision
                 or not run.completed_at
                 or set(run.config["tiers"]) != tiers
-                or set(run.config["persist"]) != persist
             ):
                 raise EvidenceError("Run identity does not match batch")
             config = run.config
             pack, name = item.skill_id.split("/")
             if Path(config["skill"]) != Path(config["source"]) / pack / "skills" / name:
                 raise EvidenceError("Skill identity does not match batch")
-            values = project_run(run, item.skill_id, tiers, persist)
+            values = project_run(run, item.skill_id, tiers)
         except (OSError, ValueError, KeyError, TypeError) as exc:
             reason = exception_reason(exc)
             note = f"{item.skill_id}: {reason}; see {item.run_dir}/run.json or batch.json"
@@ -147,7 +144,6 @@ def summarize(directory: Path, skills: list[str], revision: str, tiers: set[int]
                 else outcome("SKIPPED", f"Tier {t} not requested")
                 for t in (1, 2)
             }
-            values["publication"] = outcome("ERROR", note, failures=1)
         items.append({"skill_id": item.skill_id, "run_dir": item.run_dir, **values})
     return dict(
         schema_version="1.0",
@@ -155,10 +151,11 @@ def summarize(directory: Path, skills: list[str], revision: str, tiers: set[int]
         tiers=sorted(tiers),
         changed_skills=skills,
         items=items,
-        results={
-            key: aggregate([i[key] for i in items], label)
-            for key, label in [("tier1", "Tier 1"), ("tier2", "Tier 2"), ("publication", "Publication")]
-        },
+        results=dict(
+            tier1=aggregate([item["tier1"] for item in items], "Tier 1"),
+            tier2=aggregate([item["tier2"] for item in items], "Tier 2"),
+            publication=outcome("SKIPPED", "OCI report attachment not requested"),
+        ),
     )
 
 
@@ -202,7 +199,7 @@ def component_evidence(directory: Path, manifest_file: Path, image_url: str, ima
         raise EvidenceError("Invalid component identity")
     validate_skills(skills)
     batch = BatchResult.model_validate_json((directory / "batch.json").read_text())
-    summary = summarize(directory, skills, revision, set(batch.tiers), set(batch.persist))
+    summary = summarize(directory, skills, revision, set(batch.tiers))
     evaluations = []
     image_ref = f"{image_url}@{image_digest}"
     for item in batch.items:
@@ -263,7 +260,6 @@ def emit_results(
     skills: list[str],
     revision: str,
     tiers: set[int],
-    persist: set[str],
     results_dir: Path,
     image_url="",
     image_digest="",
@@ -272,7 +268,7 @@ def emit_results(
 ) -> int:
     """Emit evidence before gating. Tier 2 remains informational; OCI attachment is a separate gate."""
     try:
-        summary = summarize(directory, skills, revision, tiers, persist)
+        summary = summarize(directory, skills, revision, tiers)
     except (OSError, ValueError, KeyError, TypeError) as exc:
         reason = exception_reason(exc)
         print(f"Batch evidence error — {one_line(reason)} (see {directory / 'batch.json'})", file=sys.stderr)
@@ -291,16 +287,21 @@ def emit_results(
             if not image_url or not re.fullmatch(r"sha256:[0-9a-f]{64}", image_digest):
                 raise EvidenceError("Invalid OCI subject")
             attached = json.loads(artifact_file.read_text()) if artifact_file else {}
-            if attached.get("uri") != image_url or not re.fullmatch(r"sha256:[0-9a-f]{64}", attached.get("digest", "")):
+            if (
+                not isinstance(attached, dict)
+                or attached.get("uri") != image_url
+                or not re.fullmatch(r"sha256:[0-9a-f]{64}", attached.get("digest", ""))
+            ):
                 raise EvidenceError("Missing OCI attachment")
             artifact = attached
-            summary["results"]["publication"]["successes"] += 1
+            if summary["results"]["publication"]["result"] != "ERROR":
+                summary["results"]["publication"] = outcome("SUCCESS", "OCI reports attached", successes=1)
         except (OSError, ValueError, TypeError) as exc:
             reason = exception_reason(exc)
             print(f"OCI evidence attachment error — {one_line(reason)}", file=sys.stderr)
             summary["results"]["publication"] = outcome("ERROR", "OCI evidence attachment failed", failures=1)
     for item in summary["items"]:
-        for key in ("tier1", "tier2", "publication"):
+        for key in ("tier1", "tier2"):
             if item[key]["result"] in {"ERROR", "FAILURE"}:
                 print(f"{item[key]['result']} — {item[key]['note']} (see {item['run_dir']}/run.json)", file=sys.stderr)
     write_json(directory / "summary.json", summary)

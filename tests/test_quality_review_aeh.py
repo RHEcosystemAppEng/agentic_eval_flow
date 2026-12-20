@@ -10,6 +10,7 @@ import yaml
 from abevalflow.llm_client import LLMResult
 from abevalflow.review.submission import (
     _advisory_aeh_missing_files,
+    _aeh_eval_configs_section,
     review_submission,
 )
 
@@ -75,7 +76,40 @@ class TestReviewSubmissionAeh:
                 model="test",
             ),
         )
-        assessment = review_submission(sub, complete=complete)
+        skill = tmp_path / "pack/skills/aeh-hello"
+        skill.mkdir(parents=True)
+        (skill / "SKILL.md").write_text("Actual catalog instructions")
+        (case / "SKILL.md").write_text("Unrelated fixture")
+        assessment = review_submission(sub, skill=skill, complete=complete)
+        prompt = complete.call_args.kwargs["messages"][1]["content"]
+        assert "Actual catalog instructions" in prompt
+        assert "Unrelated fixture" not in prompt
         assert assessment["engine"] == "aeh"
         assert assessment["passed"] is True  # AEH advisory
         assert assessment["recommendation"] == "fail"
+
+
+def test_pairwise_review_shares_resolved_config_and_preserves_changes(tmp_path):
+    files = ("baseline.yaml", "with-skill.yaml")
+    shared = {"judges": [{"name": "contract", "check": "check_output()" * 50}], "dataset": {"path": "cases"}}
+    control = {"model": "old", **shared, "removed": True}
+    treatment = {"skill": "demo", **shared, "model": "new"}
+    for name, config in zip(files, (control, treatment), strict=True):
+        (tmp_path / name).write_text(yaml.safe_dump(config, sort_keys=False))
+    section = _aeh_eval_configs_section(tmp_path, files)
+    assert section.count("check: check_output()") == 1
+    assert "+skill: demo" in section and "-removed: true" in section
+    assert "-model: old" in section and "+model: new" in section
+    assert all(name in section for name in files)
+    assert yaml.safe_load((tmp_path / files[1]).read_text()) == treatment
+
+
+def test_pairwise_review_ignores_mapping_order_and_uses_shorter_rendering(tmp_path):
+    files = ("baseline.yaml", "with-skill.yaml")
+    (tmp_path / files[0]).write_text("a: 1\nb: 2\n")
+    (tmp_path / files[1]).write_text("b: 2\na: 1\n")
+    section = _aeh_eval_configs_section(tmp_path, files)
+    assert "identical" in section and section.count("a: 1") == 1
+    (tmp_path / files[1]).write_text("skill: demo\n")
+    section = _aeh_eval_configs_section(tmp_path, files)
+    assert "skill: demo" in section and "```diff" not in section

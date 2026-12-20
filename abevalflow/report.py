@@ -2,7 +2,7 @@
 
 These models define the structure of the JSON report produced by
 the AEH aggregation service. They serve as the contract between the analysis
-step and any downstream consumers (DB persistence, PR comments, dashboards).
+step and any downstream consumers (PR comments, dashboards).
 """
 
 from __future__ import annotations
@@ -146,7 +146,7 @@ class AnalysisSummary(BaseModel):
     )
     treatment: VariantSummary
     control: VariantSummary
-    uplift: float = Field(description="treatment pass_rate - control pass_rate (secondary; see mean_reward_gap)")
+    uplift: float | None = Field(description="treatment pass_rate - control pass_rate (secondary; see mean_reward_gap)")
     mean_reward_gap: float | None = Field(
         default=None,
         description="treatment mean_reward - control mean_reward",

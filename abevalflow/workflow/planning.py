@@ -7,11 +7,7 @@ from abevalflow.config.runtime import RuntimeConfig
 
 def public_config(config: RuntimeConfig) -> dict:
     """Export reproducible configuration without credentials."""
-    data = config.model_dump(mode="json")
-    metadata = data.get("metadata")
-    if metadata and metadata.get("gate_policy") and metadata["gate_policy"].get("push_facts"):
-        metadata["gate_policy"]["push_facts"]["bearer_token"] = "${COMPASS_API_TOKEN}"
-    return data
+    return config.model_dump(mode="json")
 
 
 def build_plan(config: RuntimeConfig) -> dict:
@@ -27,4 +23,4 @@ def build_plan(config: RuntimeConfig) -> dict:
             steps += ["submission-review"]
         steps += ["evaluate"]
     steps += ["report"]
-    return {"config": public_config(config), "steps": steps, "publish": list(config.persist)}
+    return {"config": public_config(config), "steps": steps}

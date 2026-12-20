@@ -29,7 +29,6 @@ def component(tmp_path):
             batch_id="batch",
             source_revision=revision,
             tiers=[1],
-            persist=[],
             started_at="2026-11-04T10:00:00Z",
             completed_at="2026-11-04T10:01:00Z",
             items=[dict(skill_id="pack/demo", run_dir="runs/0000", run_id="run", status="completed", exit_code=0)],
@@ -45,9 +44,7 @@ def component(tmp_path):
             evaluator_version="0.6.0",
             started_at="2026-11-04T10:00:00Z",
             completed_at="2026-11-04T10:01:00Z",
-            config=dict(
-                source="/source", skill="/source/pack/skills/demo", tiers=[1], persist=[], built_image_ref=image
-            ),
+            config=dict(source="/source", skill="/source/pack/skills/demo", tiers=[1], built_image_ref=image),
             steps=[
                 dict(name=name, status="completed", verdict="pass")
                 for name in ["prepare", "structure", "security", "quality", "report"]

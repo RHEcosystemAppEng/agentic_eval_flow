@@ -1,1 +1,0 @@
-"""Submission review policy evaluation."""

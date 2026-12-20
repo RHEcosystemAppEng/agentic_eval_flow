@@ -1,11 +1,8 @@
-"""Explicit facts for the Compass AI Skill Scorecard.
-
-Scores come from the same run evidence as latest_skill_scorecards, without
-requiring a database connection. Compass owns the pass/fail thresholds.
-"""
+"""Versioned measurements for signed component evidence and the compact Tekton result."""
 
 from __future__ import annotations
 
+from math import isfinite
 from typing import TYPE_CHECKING, Any
 
 from abevalflow.scorecard_values import check_score, score_100
@@ -61,9 +58,9 @@ def _quality_findings(step: StepResult | None, output: str, rules: set[str]) -> 
     return findings, suppression_count
 
 
-def _pairwise_uplift(report: AnalysisResult | None) -> float | None:
+def _pairwise_uplift(report: AnalysisResult | None, case_count: int | None) -> float | None:
     """Measure paired pass-rate change for the same scored cases on both arms."""
-    if report is None or report.mode != "pairwise":
+    if report is None or report.mode != "pairwise" or report.summary.uplift is None:
         return None
     arm_trials = [report.trials.get(arm, []) for arm in ("treatment", "control")]
     case_ids = [{trial.trial_name for trial in trials} for trials in arm_trials]
@@ -71,17 +68,19 @@ def _pairwise_uplift(report: AnalysisResult | None) -> float | None:
         return None
     if any(len(trials) != len(ids) for trials, ids in zip(arm_trials, case_ids, strict=True)):
         return None
-    if any(trial.reward is None for trials in arm_trials for trial in trials):
+    if case_count is not None and len(case_ids[0]) != case_count:
+        return None
+    if any(trial.reward is None or not isfinite(trial.reward) for trials in arm_trials for trial in trials):
         return None
     return round(100 * report.summary.uplift, 1)
 
 
-def build_skill_values(
+def build_scorecard_facts(
     scorecard: Scorecard | None,
     result: RunResult,
     report: AnalysisResult | None,
 ) -> dict[str, dict[str, Any]]:
-    """Canonical observations shared by Compass and signed Component evidence.
+    """Canonical observations for signed component evidence.
 
     This does not depend on publication configuration or a database connection.
     Availability describes measured evidence, independently of pass thresholds.
@@ -122,48 +121,25 @@ def build_skill_values(
         ("content-quality-review", quality, "quality_scan_score_100", "score_100"),
         ("advanced-security-validation", security, "security_scan_score_100", "score_100"),
         # No separate instruction evaluator exists: this is the quality scan,
-        # evaluated against the instruction check's own threshold in Compass.
+        # evaluated against the downstream instruction threshold.
         ("instruction-quality", quality, "quality_scan_score_100", "score_100"),
         ("enterprise-behavioral-evaluation", behavior, "behavior_score_100", "score_100"),
     ]
-    observations = {}
-    timestamp = (scorecard.created_at if scorecard else result.completed_at or result.started_at).isoformat()
-    for check_id, value, source, value_type in values:
-        data = {
-            "schema_version": "1.0",
-            "check_id": check_id,
-            "value": value,
-            "value_type": value_type,
-            "available": structure_available if check_id == "valid-skill-structure" else value is not None,
-            "source": source,
-            "run_id": result.run_id,
-            "source_revision": result.source_revision,
-            "evaluated_at": timestamp,
-        }
-        observations[check_id] = data
-    return observations
+    provenance = {
+        "schema_version": "1.0",
+        "run_id": result.run_id,
+        "source_revision": result.source_revision,
+        "evaluated_at": (scorecard.created_at if scorecard else result.completed_at or result.started_at).isoformat(),
+    }
 
-
-def _additional_scorecard_facts(
-    result: RunResult, report: AnalysisResult | None, provenance: dict[str, Any]
-) -> dict[str, dict[str, Any]]:
-    """Project additional Compass observations without expanding the signed score contract."""
-    steps = {step.name: step for step in result.steps if step.tier is not None}
     quality = steps.get("quality")
     advanced_findings, suppression_count = _quality_findings(
         quality, "skillmd-security-scan.json", set(SECURITY_RULES)
     ) or ([], None)
     advanced, breakdown = score_scan_findings(advanced_findings, evidence_complete=suppression_count is not None)
     scanner_suppressions = {"skillmd-security-scan": suppression_count}
-    values = [("skillmd-security-scan", score_100(advanced), "harness-eval/skillmd-security", "score_100")]
-    evaluated = steps.get("evaluate")
-    completed_report = report if evaluated and evaluated.status == "completed" else None
-    structure = steps.get("structure")
-    structure_observations = (
-        structure.details.get("details", {}).get("observations", {})
-        if structure and structure.status == "completed"
-        else {}
-    )
+    values.append(("skillmd-security-scan", score_100(advanced), "harness-eval/skillmd-security", "score_100"))
+    structure_observations = structure.details.get("details", {}).get("observations", {}) if structure_available else {}
     for check in ("allowed-tools-declared", "skill-license-declared", "context-cost-within-budget"):
         values.append((check, structure_observations.get(check, {}).get("value"), "SKILL.md", "boolean"))
 
@@ -222,7 +198,12 @@ def _additional_scorecard_facts(
         )
     )
     values.append(
-        ("pairwise-performance-uplift", _pairwise_uplift(completed_report), "aeh/pairwise", "percentage_points")
+        (
+            "pairwise-performance-uplift",
+            _pairwise_uplift(completed_report, case_inputs.get("case_count")),
+            "aeh/pairwise",
+            "percentage_points",
+        )
     )
 
     facts = {}
@@ -233,7 +214,7 @@ def _additional_scorecard_facts(
             "check_id": check_id,
             "value": value,
             "value_type": value_type,
-            "available": value is not None,
+            "available": structure_available if check_id == "valid-skill-structure" else value is not None,
             "source": source,
         }
     facts["skillmd-security-scan"]["finding_counts"] = breakdown["finding_counts"]
@@ -267,46 +248,11 @@ def _additional_scorecard_facts(
     return facts
 
 
-def build_skill_facts(
-    scorecard: Scorecard,
-    result: RunResult,
-    report: AnalysisResult | None,
-) -> list[dict[str, Any]]:
-    """Publish each known identity, including unavailable values that clear stale facts."""
-    config = scorecard.policy.push_facts
-    if config is None:
-        return []
-    values = build_scorecard_facts(scorecard, result, report)
-    structure = next((s for s in result.steps if s.name == "structure"), None)
-    facts = []
-    for check_id, data in values.items():
-        if check_id == "valid-skill-structure":
-            # Retain the former standalone structure fact's fields for consumers.
-            data = {**(structure.details if structure else {}), **data}
-            data["check_id"] = "valid_skill_structure"
-            data["passed"] = data["value"]
-        facts.append({"factRef": config.fact_ref_prefix + check_id, "entityRef": config.entity_ref, "data": data})
-    return facts
-
-
-def build_scorecard_facts(
-    scorecard: Scorecard | None, result: RunResult, report: AnalysisResult | None
-) -> dict[str, dict[str, Any]]:
-    """Produce all observations without a Compass URL, token, or entity configuration."""
-    values = build_skill_values(scorecard, result, report)
-    provenance = {
-        key: values["valid-skill-structure"][key]
-        for key in ("schema_version", "run_id", "source_revision", "evaluated_at")
-    }
-    values.update(_additional_scorecard_facts(result, report, provenance))
-    return values
-
-
 def compact_skill_scores(evaluations: list[dict], contract: str = SCORE_CONTRACT) -> dict:
     """Keep the measurements that Conforma reads in the bounded Tekton result.
 
     Null is an unavailable observation, never zero. Detailed records retain the
-    exact Compass value/available fields and per-run provenance in the archive.
+    exact value/available fields and per-run provenance in the archive.
     """
     primary = (SCORE_CHECKS[0], SCORE_CHECKS[1], SCORE_CHECKS[2], SCORE_CHECKS[5])
     columns = SCORE_COLUMNS

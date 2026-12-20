@@ -1,95 +1,14 @@
-"""Tests for AEH (Agent-Eval-Harness) engine adapter."""
-
-import json
+"""Tests for AEH (Agent-Eval-Harness) evaluation gate."""
 
 import pytest
-import yaml
 
-from abevalflow.engines.aeh import AEHEngine
+from abevalflow.gates.aeh import evaluation_gate
 from abevalflow.gates.base import GateType
 from abevalflow.schemas import GatePolicy, GatePolicyItem
 
 
-class TestAEHEngine:
-    """Tests for AEH engine adapter."""
-
-    def test_read_result_not_found(self, tmp_path):
-        engine = AEHEngine()
-        result = engine.read_result(tmp_path)
-        assert result is None
-
-    def test_read_result_from_report_json(self, tmp_path):
-        """Test reading unified report.json format."""
-        report = {
-            "eval_engine": "aeh",
-            "mode": "single",
-            "run_id": "test-run-001",
-            "mean_reward": 0.85,
-            "judges": {"correctness": 0.9, "style": 0.8},
-            "per_case": {"case-001": {"reward": 0.85}},
-        }
-        (tmp_path / "report.json").write_text(json.dumps(report))
-
-        engine = AEHEngine()
-        result = engine.read_result(tmp_path)
-        assert result is not None
-        assert result["mean_reward"] == 0.85
-        assert result["mode"] == "single"
-
-    def test_read_result_from_summary_yaml(self, tmp_path):
-        """Test reading raw AEH output (summary.yaml)."""
-        summary = {
-            "run_id": "test-run-001",
-            "mean_reward": 0.75,
-            "judges": {"correctness": {"mean": 0.8}},
-            "per_case": {"case-001": {"reward": 0.75}},
-        }
-        (tmp_path / "summary.yaml").write_text(yaml.dump(summary))
-
-        engine = AEHEngine()
-        result = engine.read_result(tmp_path)
-        assert result is not None
-        assert result["mean_reward"] == 0.75
-        assert result["run_id"] == "test-run-001"
-
-    def test_read_result_from_summary_with_run_result(self, tmp_path):
-        """Test reading summary.yaml with run_result.json (overrides mean_reward)."""
-        summary = {
-            "run_id": "test-run-001",
-            "mean_reward": 0.75,
-            "judges": {},
-            "per_case": {},
-        }
-        run_result = {
-            "mean_reward": 0.85,
-            "duration_s": 120.5,
-            "cost_usd": 0.15,
-        }
-        (tmp_path / "summary.yaml").write_text(yaml.dump(summary))
-        (tmp_path / "run_result.json").write_text(json.dumps(run_result))
-
-        engine = AEHEngine()
-        result = engine.read_result(tmp_path)
-        assert result is not None
-        assert result["mean_reward"] == 0.85  # From run_result.json
-        assert result["execution"]["duration_s"] == 120.5
-
-    def test_read_result_from_nested_run_dir(self, tmp_path):
-        """Test reading from reports/<submission>/<run-id>/ structure."""
-        run_dir = tmp_path / "test-run-001"
-        run_dir.mkdir()
-        summary = {
-            "run_id": "test-run-001",
-            "mean_reward": 0.9,
-            "judges": {},
-            "per_case": {},
-        }
-        (run_dir / "summary.yaml").write_text(yaml.dump(summary))
-
-        engine = AEHEngine()
-        result = engine.read_result(tmp_path)
-        assert result is not None
-        assert result["mean_reward"] == 0.9
+class TestAEHGate:
+    """Tests for AEH evaluation gate."""
 
     def test_to_gate_result_single_pass(self):
         """Test single-run mode with passing result."""
@@ -101,8 +20,7 @@ class TestAEHEngine:
             "per_case": {},
         }
         policy = GatePolicy()
-        engine = AEHEngine()
-        gate_result = engine.to_gate_result(report, policy)
+        gate_result = evaluation_gate(report, policy)
 
         assert gate_result.gate_type == GateType.ENGINE
         assert gate_result.gate_name == "evaluation"
@@ -122,14 +40,13 @@ class TestAEHEngine:
         }
         # Set threshold to 0.5 so 0.3 fails
         policy = GatePolicy(gates={"evaluation": GatePolicyItem(threshold=0.5)})
-        engine = AEHEngine()
-        gate_result = engine.to_gate_result(report, policy)
+        gate_result = evaluation_gate(report, policy)
 
         assert gate_result.passed is False  # 0.3 < 0.5
         assert gate_result.score == 0.3
 
     def test_to_gate_result_uses_default_threshold(self):
-        """Test that default policy uses get_default_threshold() (0.5)."""
+        """Test that default policy uses the default threshold (0.5)."""
         report = {
             "eval_engine": "aeh",
             "mode": "single",
@@ -139,8 +56,7 @@ class TestAEHEngine:
         }
         # Default policy with no threshold set
         policy = GatePolicy()
-        engine = AEHEngine()
-        gate_result = engine.to_gate_result(report, policy)
+        gate_result = evaluation_gate(report, policy)
 
         # With default threshold of 0.5, mean_reward=0.3 should fail
         assert gate_result.passed is False
@@ -157,8 +73,7 @@ class TestAEHEngine:
         }
         # Set threshold to 0.7
         policy = GatePolicy(gates={"evaluation": GatePolicyItem(threshold=0.7)})
-        engine = AEHEngine()
-        gate_result = engine.to_gate_result(report, policy)
+        gate_result = evaluation_gate(report, policy)
 
         assert gate_result.passed is False  # 0.6 < 0.7
         assert gate_result.threshold == 0.7
@@ -177,8 +92,7 @@ class TestAEHEngine:
             },
         }
         policy = GatePolicy()
-        engine = AEHEngine()
-        gate_result = engine.to_gate_result(report, policy)
+        gate_result = evaluation_gate(report, policy)
 
         assert len(gate_result.findings) == 2  # case-002 and case-003
 
@@ -197,16 +111,11 @@ class TestAEHEngine:
             },
         }
         policy = GatePolicy()
-        engine = AEHEngine()
-        gate_result = engine.to_gate_result(report, policy)
+        gate_result = evaluation_gate(report, policy)
 
         # Win rate = 7/10 = 0.7 (ties count in denominator)
         assert gate_result.passed is True
         assert gate_result.score == pytest.approx(0.7)
-
-    def test_default_threshold(self):
-        engine = AEHEngine()
-        assert engine.get_default_threshold() == 0.5
 
     def test_message_includes_judge_summary(self):
         """Test that message includes judge scores."""
@@ -218,8 +127,7 @@ class TestAEHEngine:
             "per_case": {},
         }
         policy = GatePolicy()
-        engine = AEHEngine()
-        gate_result = engine.to_gate_result(report, policy)
+        gate_result = evaluation_gate(report, policy)
 
         assert "correctness=0.90" in gate_result.message
         assert "style=0.80" in gate_result.message
@@ -237,8 +145,7 @@ class TestAEHEngine:
         }
         # Win rate = 3/10 = 0.3, fails default threshold of 0.5
         policy = GatePolicy()
-        engine = AEHEngine()
-        gate_result = engine.to_gate_result(report, policy)
+        gate_result = evaluation_gate(report, policy)
 
         assert gate_result.passed is False
         assert gate_result.score == pytest.approx(0.3)
@@ -256,8 +163,7 @@ class TestAEHEngine:
             },
         }
         policy = GatePolicy()
-        engine = AEHEngine()
-        gate_result = engine.to_gate_result(report, policy)
+        gate_result = evaluation_gate(report, policy)
 
         assert gate_result.passed is True
         assert gate_result.score == 0.0
@@ -273,8 +179,7 @@ class TestAEHEngine:
             "per_case": {},
         }
         policy = GatePolicy()
-        engine = AEHEngine()
-        gate_result = engine.to_gate_result(report, policy)
+        gate_result = evaluation_gate(report, policy)
 
         assert gate_result.passed is False
         assert gate_result.score == 0.0
@@ -300,8 +205,7 @@ class TestAEHEngine:
             },
         }
         policy = GatePolicy()
-        engine = AEHEngine()
-        gate_result = engine.to_gate_result(report, policy)
+        gate_result = evaluation_gate(report, policy)
 
         assert gate_result.passed is False
         assert gate_result.details["scoring_unavailable"] is True
@@ -322,8 +226,7 @@ class TestAEHEngine:
             },
         }
         policy = GatePolicy()
-        engine = AEHEngine()
-        gate_result = engine.to_gate_result(report, policy)
+        gate_result = evaluation_gate(report, policy)
 
         assert gate_result.score == pytest.approx(0.1)
         assert gate_result.passed is False
@@ -346,8 +249,7 @@ class TestAEHEngine:
             },
         }
         policy = GatePolicy()
-        engine = AEHEngine()
-        gate_result = engine.to_gate_result(report, policy)
+        gate_result = evaluation_gate(report, policy)
 
         assert "stability=90%" in gate_result.message
         assert gate_result.details["pairwise"]["stability"]["agreement_rate"] == 0.9
@@ -370,8 +272,7 @@ class TestAEHEngine:
             },
         }
         policy = GatePolicy()
-        engine = AEHEngine()
-        gate_result = engine.to_gate_result(report, policy)
+        gate_result = evaluation_gate(report, policy)
 
         # Should have finding for case-002 (control wins) and case-003 (error)
         assert len(gate_result.findings) == 2
@@ -403,8 +304,7 @@ class TestAEHEngine:
             "per_case": {},
         }
         policy = GatePolicy()
-        engine = AEHEngine()
-        gate_result = engine.to_gate_result(report, policy)
+        gate_result = evaluation_gate(report, policy)
 
         # Check full metadata is preserved in details
         judges = gate_result.details["judges"]
@@ -453,8 +353,7 @@ class TestAEHEngine:
             },
         }
         policy = GatePolicy()
-        engine = AEHEngine()
-        gate_result = engine.to_gate_result(report, policy)
+        gate_result = evaluation_gate(report, policy)
 
         # Should have findings for: case-002 (failed), case-003 (low score), case-004 (error)
         assert len(gate_result.findings) == 3
@@ -491,8 +390,7 @@ class TestAEHEngine:
             "control": {"mean_reward": 0.3333333333333333},
         }
         policy = GatePolicy()
-        engine = AEHEngine()
-        gate_result = engine.to_gate_result(report, policy)
+        gate_result = evaluation_gate(report, policy)
 
         assert gate_result.passed is False  # pairwise outcome still gates, unchanged
         disagreements = [f for f in gate_result.findings if f.rule_id == "aeh-pairwise-grounded-disagreement"]
@@ -519,8 +417,7 @@ class TestAEHEngine:
             "control": {"mean_reward": 0.0},
         }
         policy = GatePolicy()
-        engine = AEHEngine()
-        gate_result = engine.to_gate_result(report, policy)
+        gate_result = evaluation_gate(report, policy)
 
         assert not any(f.rule_id == "aeh-pairwise-grounded-disagreement" for f in gate_result.findings)
 
@@ -541,31 +438,6 @@ class TestAEHEngine:
             },
         }
         policy = GatePolicy()
-        engine = AEHEngine()
-        gate_result = engine.to_gate_result(report, policy)
+        gate_result = evaluation_gate(report, policy)
 
         assert not any(f.rule_id == "aeh-pairwise-grounded-disagreement" for f in gate_result.findings)
-
-    def test_read_result_detects_pairwise_mode(self, tmp_path):
-        """Test that mode is correctly detected from summary.yaml pairwise key."""
-        summary = {
-            "run_id": "treatment-001",
-            "mean_reward": 0.8,
-            "judges": {},
-            "per_case": {},
-            "pairwise": {
-                "run_a": "treatment-001",
-                "run_b": "control-001",
-                "wins_a": 5,
-                "wins_b": 3,
-                "ties": 2,
-            },
-        }
-        (tmp_path / "summary.yaml").write_text(yaml.dump(summary))
-
-        engine = AEHEngine()
-        result = engine.read_result(tmp_path)
-
-        assert result is not None
-        assert result["mode"] == "pairwise"
-        assert result["pairwise"]["wins_a"] == 5

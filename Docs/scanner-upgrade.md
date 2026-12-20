@@ -19,7 +19,7 @@ The adapter keeps the existing `skillmd-quality-scan.json` and
 `skillmd-security-scan.json` files, finding fields, severity mapping and local
 or container execution. High/critical findings still fail; completed warning
 findings remain warnings. Scanner crashes, incomplete outputs and timeouts
-remain errors. Existing scoring, PostgreSQL facts, signed score
+remain errors. Existing scoring, signed score
 projection, report generation and tier selection are unchanged.
 
 The raw reports additionally record scanner version, the versioned adapter

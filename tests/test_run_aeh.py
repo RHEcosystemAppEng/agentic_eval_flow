@@ -8,9 +8,8 @@ from unittest.mock import patch
 import pytest
 import yaml
 
-from abevalflow.execution.artifacts import materialize_aeh_case_outputs
-from abevalflow.execution.base import RunnerError
-from abevalflow.execution.harbor import HarborRunner
+from abevalflow.execution.artifacts import eval_dir_name, materialize_aeh_case_outputs
+from abevalflow.execution.harbor import HarborRunner, RunnerError
 
 
 @pytest.fixture(autouse=True)
@@ -89,7 +88,7 @@ class TestMaterializeAehCaseOutputs:
         agent.mkdir(parents=True)
         (trial / "result.json").write_text('{"task_name":"suite/case__full-name"}')
         (agent / "claude-code.txt").write_text(
-            'malformed line\n'
+            "malformed line\n"
             '{"type":"user","message":"prompt text"}\n'
             '{"type":"assistant","message":"intermediate text"}\n'
             '{"type":"result","result":"WARNING: required CR is missing."}\n'
@@ -177,6 +176,20 @@ class TestHarborRunner:
         assert "--model" in call_args
         assert "test-model" in call_args
 
+    @patch("abevalflow.harbor_extensions.aeh_task_enrichment.enrich_harbor_tasks", return_value=1)
+    @patch("abevalflow.execution.process.run_process", return_value=0)
+    def test_configured_model_and_verifier_timeout(self, run, enrich, tmp_path):
+        config = tmp_path / "eval.yaml"
+        config.write_text("models: {skill: arm-model}\nexecution: {verifier_timeout: 1200}\n")
+        HarborRunner(image="trial:test", judge_model="review-model").run_single(
+            config, tmp_path / "output", tasks_dir=tmp_path / "tasks"
+        )
+        generate, execute = [call.args[0] for call in run.call_args_list]
+        assert generate[generate.index("--judge-model") + 1] == "review-model"
+        assert "--judge-model" not in execute
+        assert generate[generate.index("--verifier-timeout") + 1] == "1200"
+        assert execute[execute.index("--model") + 1] == "arm-model"
+
     @patch("abevalflow.execution.process.run_process")
     def test_harbor_runner_execute_with_image(self, mock_run, tmp_path):
         """Harbor runner should pass image flag when set."""
@@ -237,8 +250,7 @@ class TestHarborRunner:
     def test_harbor_runner_omits_judge_model_after_enrichment(self, mock_run, tmp_path):
         """--judge-model must also be omitted after enrichment: agent_eval.
         harbor.run hard-rejects --judge-model against pre-generated tasks
-        unless --regenerate is also passed, and enrich_harbor_tasks() already
-        baked judge_model into the packages directly."""
+        unless --regenerate is also passed, and AEH's generator already bundled the judge override."""
         mock_run.return_value = 0
         runner = HarborRunner(model="test-model", judge_model="judge-model", image="quay.io/test/image:v1")
         config = tmp_path / "eval.yaml"
@@ -256,9 +268,7 @@ class TestHarborRunner:
 
     @patch("abevalflow.execution.process.run_process")
     def test_harbor_runner_reuses_tasks_without_rewriting_them(self, mock_run, tmp_path):
-        """--regenerate is still passed on the tasks_dir-reuse path (no
-        image, so _prepare_enriched_tasks never ran this call) -- stale
-        pre-existing packages may not match a newly-passed model/judge."""
+        """Reusing prepared tasks must preserve fixtures and annotations."""
         mock_run.return_value = 0
         runner = HarborRunner(model="test-model", judge_model="judge-model")
         config = tmp_path / "eval.yaml"
@@ -285,35 +295,32 @@ class TestHarborRunner:
             assert "model" in str(e).lower()
 
 
-class TestBaseRunner:
-    """Test BaseRunner common functionality."""
+class TestEvalNamingAndComparison:
+    """Test the run layout expected by AEH."""
 
     def test_read_skill_name_from_config(self, tmp_path):
-        """_read_skill_name should extract skill from eval.yaml."""
+        """eval_dir_name should extract skill from eval.yaml."""
         config_path = tmp_path / "eval.yaml"
         config_path.write_text(yaml.dump({"skill": "my-test-skill"}))
 
-        runner = HarborRunner()
-        skill_name = runner._read_skill_name(config_path)
+        skill_name = eval_dir_name(config_path)
 
         assert skill_name == "my-test-skill"
 
     def test_read_skill_name_fallback_to_stem(self, tmp_path):
-        """_read_skill_name should fall back to filename stem if no skill field."""
+        """eval_dir_name should fall back to filename stem if no skill field."""
         config_path = tmp_path / "my-config.yaml"
         config_path.write_text(yaml.dump({"models": {"skill": "claude"}}))
 
-        runner = HarborRunner()
-        skill_name = runner._read_skill_name(config_path)
+        skill_name = eval_dir_name(config_path)
 
         assert skill_name == "my-config"
 
     def test_read_skill_name_handles_missing_file(self, tmp_path):
-        """_read_skill_name should fall back to stem for missing file."""
+        """eval_dir_name should fall back to stem for missing file."""
         config_path = tmp_path / "missing.yaml"
 
-        runner = HarborRunner()
-        skill_name = runner._read_skill_name(config_path)
+        skill_name = eval_dir_name(config_path)
 
         assert skill_name == "missing"
 
@@ -329,15 +336,13 @@ class TestBaseRunner:
             )
         )
 
-        runner = HarborRunner()
-        assert runner._read_skill_name(config_path) == "forge-eval-rubrics"
+        assert eval_dir_name(config_path) == "forge-eval-rubrics"
 
     def test_read_skill_name_prefers_skill_over_name(self, tmp_path):
         config_path = tmp_path / "eval.yaml"
         config_path.write_text(yaml.dump({"skill": "sample-skill", "name": "forge-eval-rubrics"}))
 
-        runner = HarborRunner()
-        assert runner._read_skill_name(config_path) == "sample-skill"
+        assert eval_dir_name(config_path) == "sample-skill"
 
     def test_read_skill_name_uses_execution_skill(self, tmp_path):
         config_path = tmp_path / "eval.yaml"
@@ -350,20 +355,17 @@ class TestBaseRunner:
             )
         )
 
-        runner = HarborRunner()
-        assert runner._read_skill_name(config_path) == "rfe.create"
+        assert eval_dir_name(config_path) == "rfe.create"
 
 
 class TestEvalDirName:
     def test_fallback_submission_name(self, tmp_path):
-        from abevalflow.execution.artifacts import eval_dir_name
 
         config_path = tmp_path / "eval.yaml"
         config_path.write_text(yaml.dump({"execution": {"prompt": "hi"}}))
         assert eval_dir_name(config_path, fallback="sample-skill") == "sample-skill"
 
     def test_sanitizes_name(self, tmp_path):
-        from abevalflow.execution.artifacts import eval_dir_name
 
         config_path = tmp_path / "eval.yaml"
         config_path.write_text(yaml.dump({"name": "Forge Eval Rubrics"}))
@@ -385,7 +387,7 @@ class TestPairwiseExecution:
         control_config.write_text(yaml.dump({"skill": "test-skill"}))
         treatment_config.write_text(yaml.dump({"skill": "test-skill"}))
 
-        runner = HarborRunner(model="test-model")
+        runner = HarborRunner(model="test-model", judge_model="anthropic:/judge-override")
 
         # Mock summary.yaml creation
         def create_summary(*args, **kwargs):
@@ -411,9 +413,12 @@ class TestPairwiseExecution:
             output_base=output_base,
             run_id="run-123",
             score_py_path=score_py,
-            comparison_model="anthropic:/judge-override",
         )
         (comparison,) = [call.args[0] for call in mock_run.call_args_list if "pairwise" in call.args[0]]
+        (regression,) = [call.args[0] for call in mock_run.call_args_list if "regression" in call.args[0]]
+        assert regression[regression.index("--baseline") + 1] == result["control_run_id"]
+        assert regression[regression.index("--run-id") + 1] == result["treatment_run_id"]
+        assert result["regression_exit"] == 0
         assert comparison[comparison.index("--judge") + 1] == "pairwise"
         assert comparison[comparison.index("--model") + 1] == "anthropic:/judge-override"
 
@@ -452,8 +457,8 @@ class TestPairwiseExecution:
         mock_run.side_effect = create_summary
         runner = HarborRunner(model="test-model")
 
-        # HarborRunner._execute also uses subprocess; stub it so only pairwise+report run.
-        with patch.object(HarborRunner, "_execute", return_value=0):
+        # HarborRunner.run_single also uses subprocess; stub it so only pairwise+report run.
+        with patch.object(HarborRunner, "run_single", return_value=0):
             # Still need summary.yaml present before pairwise — create them up front.
             control_dir = output_base / "test-skill" / "control-run-123"
             treatment_dir = output_base / "test-skill" / "treatment-run-123"
@@ -499,3 +504,40 @@ class TestPairwiseExecution:
                 assert False, "Should have raised RunnerError"
             except RunnerError as e:
                 assert "summary.yaml" in str(e).lower()
+
+
+@pytest.mark.parametrize("output", ["report.md", "output/report.md"])
+def test_native_final_step_artifact_takes_precedence_over_legacy_output(tmp_path, output):
+    config = tmp_path / "eval.yaml"
+    config.write_text("outputs: [{path: " + output.split("/")[0] + "}]\n")
+    jobs = tmp_path / "jobs"
+    earlier = jobs / "job/case__123/verifier" / output
+    earlier.parent.mkdir(parents=True)
+    earlier.write_text("old")
+    result = tmp_path / "reports"
+    final = result / "cases/case" / output
+    final.parent.mkdir(parents=True)
+    final.write_text("native final step")
+    (result / "summary.yaml").write_text("{}")
+    assert materialize_aeh_case_outputs(config, result, jobs) == 1
+    assert final.read_text() == "native final step"
+
+
+def test_materialization_ignores_links_outside_case(tmp_path):
+    config = tmp_path / "eval.yaml"
+    config.write_text("outputs: [{path: nested/output}, {path: result}]")
+    jobs = tmp_path / "jobs"
+    trial = jobs / "one" / "case__id"
+    evidence = trial / "verifier/result"
+    evidence.mkdir(parents=True)
+    outside = tmp_path / "output"
+    outside.write_text("unrelated")
+    (evidence / "linked").symlink_to(outside)
+    (evidence / "file").write_text("ok")
+    out = tmp_path / "report"
+    case = out / "cases/case"
+    case.mkdir(parents=True)
+    (case / "nested").symlink_to(tmp_path, target_is_directory=True)
+    materialize_aeh_case_outputs(config, out, jobs)
+    assert outside.read_text() == "unrelated"
+    assert sorted(p.name for p in (case / "result").iterdir()) == ["file"]

@@ -38,7 +38,6 @@ class RunResult(BaseModel):
     config: dict[str, Any] = Field(default_factory=dict)
     requested_steps: list[str] = Field(default_factory=list)
     steps: list[StepResult] = Field(default_factory=list)
-    publication: list[StepResult] = Field(default_factory=list)
 
     @computed_field
     @property
@@ -48,7 +47,7 @@ class RunResult(BaseModel):
 
     @property
     def exit_code(self) -> int:
-        checks = [s for s in self.steps + self.publication if s.blocking]
+        checks = [s for s in self.steps if s.blocking]
         if any(s.status == "error" for s in checks):
             return 3
         if any(s.verdict == "fail" for s in checks):

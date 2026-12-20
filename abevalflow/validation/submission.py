@@ -1,17 +1,17 @@
 """Validation submission services."""
 
 import json
-import logging
+import re
+import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
 
 import yaml
-from pydantic import ValidationError
 
+from abevalflow.config.runtime import ConfigurationError, load_metadata
+from abevalflow.execution.runtime import resolve_runtime
 from abevalflow.results.diagnostics import exception_reason
 from abevalflow.schemas import EvalEngine, SubmissionMetadata
-
-logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -19,47 +19,49 @@ class SubmissionValidation:
     errors: list[str]
     case_errors: list[str] = field(default_factory=list)
     case_count: int = 0
+    profiles: dict[Path, dict] = field(default_factory=dict)
 
 
-def _check_metadata_yaml(submission_dir: Path) -> tuple[list[str], SubmissionMetadata | None]:
-    metadata_path = submission_dir / "metadata.yaml"
-    if not metadata_path.is_file():
-        return ["metadata.yaml is missing"], None
-    try:
-        raw = yaml.safe_load(metadata_path.read_text())
-    except yaml.YAMLError as exc:
-        return [f"metadata.yaml is not valid YAML: {exception_reason(exc)}"], None
-    if not isinstance(raw, dict):
-        return ["metadata.yaml must contain a YAML mapping"], None
-    try:
-        model = SubmissionMetadata(**raw)
-    except ValidationError as exc:
-        errors = [
-            f"metadata.yaml validation: {e['msg']} ({'.'.join(str(loc) for loc in e['loc'])})" for e in exc.errors()
-        ]
-        return errors, None
-    return [], model
+def _load_arm(path: Path, root: Path | None, python: Path | None) -> tuple[dict, bool]:
+    """Resolve profiles in the selected AEH interpreter. Flat YAML also validates offline."""
+    text = path.read_text()
+    node = yaml.compose(text)
+    if not isinstance(node, yaml.MappingNode):
+        raise ValueError("must be a YAML mapping")
+    if not any(key.value == "extends" for key, _ in node.value) and "!replace" not in text:
+        data = yaml.safe_load(text)
+        if isinstance(data.get("models"), str):
+            # The upstream loader requires a model mapping.
+            data["models"] = {"skill": data["models"]}
+            return data, True
+        return data, False
+
+    runtime = resolve_runtime(root, python)
+    # The staged verifier, MCP fixtures and CLI readers share one submission
+    # directory. Avoid changing relative path semantics by moving a profile.
+    command = """from pathlib import Path
+import sys, yaml
+from agent_eval.config import EvalConfig, load_raw
+path = Path(sys.argv[1])
+raw, chain = load_raw(path)
+if any(Path(item).parent != path.parent for item in chain):
+    raise ValueError("AEH profiles must share the submission directory")
+EvalConfig.from_yaml(path)
+print(yaml.safe_dump(raw, sort_keys=False))
+"""
+    result = subprocess.run(
+        [str(runtime.python), "-c", command, str(path.resolve())],
+        cwd=runtime.root,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    if result.returncode:
+        raise ValueError("cannot resolve AEH profile (check base path, cycle, and config fields)")
+    return yaml.safe_load(result.stdout), True
 
 
-def _check_aeh_eval_yaml_file(eval_path: Path) -> list[str]:
-    """Validate a single AEH eval.yaml file exists and has valid structure.
-
-    AEH eval.yaml requires:
-    - models.skill (or models block)
-    - judges section (dict or list)
-    - Optional: thresholds, mlflow, etc.
-    """
-    if not eval_path.is_file():
-        return [f"{eval_path.name} is required for AEH evaluation"]
-
-    try:
-        data = yaml.safe_load(eval_path.read_text())
-    except yaml.YAMLError as exc:
-        return [f"{eval_path.name} is not valid YAML: {exception_reason(exc)}"]
-
-    if not isinstance(data, dict):
-        return [f"{eval_path.name} must be a YAML mapping"]
-
+def _check_arm(eval_path: Path, data: dict) -> list[str]:
     errors: list[str] = []
     filename = eval_path.name
 
@@ -80,28 +82,16 @@ def _check_aeh_eval_yaml_file(eval_path: Path) -> list[str]:
     return errors
 
 
-def _check_aeh_eval_yaml(submission_dir: Path) -> list[str]:
-    """Validate eval.yaml exists and has valid AEH structure (single mode)."""
-    return _check_aeh_eval_yaml_file(submission_dir / "eval.yaml")
-
-
-def _check_aeh_plugin_dirs(submission_dir: Path, eval_path: Path) -> list[str]:
+def _check_aeh_plugin_dirs(submission_dir: Path, eval_path: Path, data: dict) -> list[str]:
     """Validate skill roots and intentional MCP-only plugin directories."""
-    if not eval_path.is_file():
-        return []
-    try:
-        data = yaml.safe_load(eval_path.read_text()) or {}
-    except yaml.YAMLError:
-        return []
-    if not isinstance(data, dict):
-        return []
-
     runner = data.get("runner") or {}
     if not isinstance(runner, dict):
-        return []
+        return [f"{eval_path.name}: runner must be a mapping"]
     plugin_dirs = runner.get("plugin_dirs") or []
     if not plugin_dirs:
         return []
+    if not isinstance(plugin_dirs, list) or not all(isinstance(p, str) and p.strip() for p in plugin_dirs):
+        return [f"{eval_path.name}: runner.plugin_dirs must be a list of paths"]
 
     errors: list[str] = []
     skill_name = data.get("skill")
@@ -127,7 +117,9 @@ def _check_aeh_plugin_dirs(submission_dir: Path, eval_path: Path) -> list[str]:
         )
         has_any_skill = has_top or has_nested or has_skills_sub
         is_mcp_only = not skill_name and not has_any_skill and (root / "mcps.json").is_file()
-        if not has_any_skill and not is_mcp_only:
+        if root.name.endswith("-mcp-only") and has_any_skill:
+            errors.append(f"{eval_path.name}: MCP-only directory '{rel}' must not contain skills")
+        elif not has_any_skill and not is_mcp_only:
             errors.append(
                 f"{eval_path.name}: plugin_dirs '{rel}/' must contain SKILL.md (flat or nested "
                 "skills/<name>/SKILL.md), or (with no execution.skill set) an mcps.json for an "
@@ -144,7 +136,7 @@ def _check_aeh_plugin_dirs(submission_dir: Path, eval_path: Path) -> list[str]:
     return errors
 
 
-def _check_mock_mcp_servers(submission_dir: Path, eval_path: Path) -> list[str]:
+def _check_mock_mcp_servers(submission_dir: Path, eval_path: Path, data: dict) -> list[str]:
     """Validate the per-case stdio mock MCP convention.
 
     For every ``cases/<case>/mock-mcps/<server>/fixture.json``:
@@ -158,15 +150,6 @@ def _check_mock_mcp_servers(submission_dir: Path, eval_path: Path) -> list[str]:
     See abevalflow.harbor_extensions.aeh_task_enrichment's docstring for
     why schema is plugin-shared while fixtures are per-case.
     """
-    if not eval_path.is_file():
-        return []
-    try:
-        data = yaml.safe_load(eval_path.read_text()) or {}
-    except yaml.YAMLError:
-        return []
-    if not isinstance(data, dict):
-        return []
-
     dataset = data.get("dataset") or {}
     dataset_rel = "cases"
     if isinstance(dataset, dict):
@@ -218,22 +201,13 @@ def _check_mock_mcp_servers(submission_dir: Path, eval_path: Path) -> list[str]:
     return errors
 
 
-def _check_aeh_tool_interception(submission_dir: Path, eval_path: Path) -> list[str]:
+def _check_aeh_tool_interception(submission_dir: Path, eval_path: Path, data: dict) -> list[str]:
     """Validate inputs.tools / permissions / tool_handlers.yaml for Harbor MCP hooks.
 
     When ``inputs.tools`` is declared, each entry needs ``match``, and a
     submission-level ``tool_handlers.yaml`` is required so OpenShift Harbor
     trials get reliable PreToolUse patterns (heuristic fallback is weak).
     """
-    if not eval_path.is_file():
-        return []
-    try:
-        data = yaml.safe_load(eval_path.read_text()) or {}
-    except yaml.YAMLError:
-        return []
-    if not isinstance(data, dict):
-        return []
-
     errors: list[str] = []
     filename = eval_path.name
 
@@ -320,239 +294,115 @@ def _check_aeh_cases(submission_dir: Path) -> tuple[list[str], int]:
     return errors, len(case_dirs)
 
 
-def _case_has_annotations(submission_dir: Path) -> bool:
-    """True if at least one cases/<id>/annotations.yaml exists and is non-empty.
-
-    Used to decide whether the pairwise judge is required to be grounded in
-    ground truth (see ``_check_aeh_pairwise_contract``) -- a submission with
-    no annotated ground truth has nothing to ground against.
-    """
-    cases_dir = submission_dir / "cases"
-    if not cases_dir.is_dir():
-        return False
-    for case_dir in cases_dir.iterdir():
-        if not case_dir.is_dir():
-            continue
-        annotations_path = case_dir / "annotations.yaml"
-        if annotations_path.is_file() and annotations_path.read_text().strip():
-            return True
-    return False
-
-
-def _check_aeh_pairwise_contract(eval_path: Path, submission_dir: Path | None = None) -> list[str]:
-    """Require pairwise output paths, a comparison judge, and annotation grounding when available."""
-    if not eval_path.is_file():
-        return []
-    try:
-        data = yaml.safe_load(eval_path.read_text()) or {}
-    except yaml.YAMLError:
-        return []
-
-    errors: list[str] = []
-    filename = eval_path.name
-
+def _check_aeh_pairwise_contract(eval_path: Path, submission_dir: Path, data: dict) -> list[str]:
+    """Validate the same comparison prompt AEH will select for --judge pairwise."""
+    errors = []
     outputs = data.get("outputs") or []
-    has_path = False
-    if isinstance(outputs, list):
-        for out in outputs:
-            if isinstance(out, dict) and out.get("path"):
-                has_path = True
-                break
-            if isinstance(out, str) and out.strip():
-                has_path = True
-                break
-    if not has_path:
-        errors.append(
-            f"{filename}: pairwise mode requires outputs: with at least one path "
-            "(e.g. path: output) so score.py can compare case artifacts"
-        )
+    if not isinstance(outputs, list) or not any(
+        (isinstance(output, dict) and output.get("path")) or (isinstance(output, str) and output.strip())
+        for output in outputs
+    ):
+        errors.append(f"{eval_path.name}: pairwise mode requires outputs: with at least one path")
 
     judges = data.get("judges") or []
-    has_pairwise = False
-    pairwise_prompt: str | None = None
-    if isinstance(judges, list):
-        ordered_judges = sorted(
-            (judge for judge in judges if isinstance(judge, dict)),
-            key=lambda judge: "pairwise" not in str(judge.get("name") or "").lower(),
-        )
-        for judge in ordered_judges:
-            if not isinstance(judge, dict):
-                continue
-            name = str(judge.get("name") or "").lower()
-            jtype = str(judge.get("type") or "").lower()
-            prompt = judge.get("prompt") or judge.get("prompt_file")
-            if name == "pairwise" or (jtype == "llm" and "pairwise" in name):
-                has_pairwise = True
-                pairwise_prompt = judge.get("prompt")
-                break
-            if jtype == "llm" and prompt:
-                has_pairwise = True
-                pairwise_prompt = judge.get("prompt")
-                break
-    elif isinstance(judges, dict):
-        pairwise_entry = judges.get("pairwise")
-        if isinstance(pairwise_entry, dict):
-            has_pairwise = True
-            pairwise_prompt = pairwise_entry.get("prompt")
-        else:
-            for v in judges.values():
-                if isinstance(v, dict) and (v.get("type") == "llm" or v.get("prompt")):
-                    has_pairwise = True
-                    pairwise_prompt = v.get("prompt")
-                    break
-    if not has_pairwise:
+    if isinstance(judges, dict):
+        judges = [dict(item, name=name) for name, item in judges.items() if isinstance(item, dict)]
+    candidates = [item for item in judges if isinstance(item, dict)] if isinstance(judges, list) else []
+    judge = next((j for j in candidates if j.get("name") == "pairwise"), None)
+    if judge is None:
+        judge = next((j for j in candidates if j.get("prompt") or j.get("prompt_file")), None)
+    if not judge or judge.get("type", "llm") != "llm":
+        return [*errors, f"{eval_path.name}: pairwise mode requires a 'pairwise' LLM judge or a prompt judge"]
+
+    prompt = judge.get("prompt")
+    if not prompt and judge.get("prompt_file"):
+        source = submission_dir / str(judge["prompt_file"])
+        if not source.is_file() or not source.resolve().is_relative_to(submission_dir.resolve()):
+            return [*errors, f"{eval_path.name}: comparison prompt_file must be a file in the submission"]
+        prompt = source.read_text()
+    if not isinstance(prompt, str) or not prompt.strip():
+        errors.append(f"{eval_path.name}: comparison judge requires a prompt or prompt_file")
+    elif not re.search(r"{{-?\s*annotations\b", prompt) and any(
+        p.read_text().strip() for p in submission_dir.glob("cases/*/annotations.yaml") if p.is_file()
+    ):
         errors.append(
-            f"{filename}: pairwise mode requires a 'pairwise' LLM judge "
-            "(or another LLM judge with prompt) for score.py pairwise"
+            f"{eval_path.name}: the pairwise judge's prompt does not reference '{{{{ annotations }}}}' "
+            "for cases with ground truth"
         )
-    elif submission_dir is not None and _case_has_annotations(submission_dir):
-        prompt_text = pairwise_prompt or ""
-        if "{{ annotations" not in prompt_text and "{{annotations" not in prompt_text:
-            errors.append(
-                f"{filename}: this submission has case annotations.yaml (ground truth), but the "
-                "pairwise judge's prompt does not reference '{{ annotations }}'. An ungrounded "
-                "pairwise judge compares only the two output artifacts and can side with a "
-                "plausible-sounding wrong answer over the documented ground truth, overriding a "
-                "correctly-grounded per-case judge. Add '{{ annotations }}' to the pairwise prompt."
-            )
-
-    return errors
-
-
-def _check_aeh_structure(
-    submission_dir: Path,
-    aeh_mode: str = "single",
-    control_config: str = "eval-control.yaml",
-    treatment_config: str = "eval-treatment.yaml",
-) -> list[str]:
-    """Run all AEH-specific validation checks.
-
-    Args:
-        submission_dir: Path to the submission directory
-        aeh_mode: Either "single" or "pairwise"
-        control_config: Control variant config filename for pairwise mode
-        treatment_config: Treatment variant config filename for pairwise mode
-    """
-    errors: list[str] = []
-
-    if aeh_mode == "pairwise":
-        control_path = submission_dir / control_config
-        treatment_path = submission_dir / treatment_config
-
-        if not control_path.is_file():
-            errors.append(f"AEH pairwise: missing {control_config}")
-        else:
-            errors.extend(_check_aeh_eval_yaml_file(control_path))
-            errors.extend(_check_aeh_plugin_dirs(submission_dir, control_path))
-            errors.extend(_check_aeh_tool_interception(submission_dir, control_path))
-            errors.extend(_check_mock_mcp_servers(submission_dir, control_path))
-
-        if not treatment_path.is_file():
-            errors.append(f"AEH pairwise: missing {treatment_config}")
-        else:
-            errors.extend(_check_aeh_eval_yaml_file(treatment_path))
-            errors.extend(_check_aeh_plugin_dirs(submission_dir, treatment_path))
-            errors.extend(_check_aeh_tool_interception(submission_dir, treatment_path))
-            errors.extend(_check_mock_mcp_servers(submission_dir, treatment_path))
-
-            errors.extend(_check_aeh_pairwise_contract(treatment_path, submission_dir))
-    else:
-        errors.extend(_check_aeh_eval_yaml(submission_dir))
-        errors.extend(_check_aeh_plugin_dirs(submission_dir, submission_dir / "eval.yaml"))
-        errors.extend(_check_aeh_tool_interception(submission_dir, submission_dir / "eval.yaml"))
-        errors.extend(_check_mock_mcp_servers(submission_dir, submission_dir / "eval.yaml"))
-
-    return errors
-
-
-def _check_aeh_skill_matches_metadata(
-    submission_dir: Path,
-    aeh_mode: str,
-    control_config: str,
-    treatment_config: str,
-) -> list[str]:
-    """Require eval.yaml skill to match metadata.name (analyze uses submission-name).
-
-    Pipeline report.json is keyed by submission-name (usually metadata.name). AEH
-    run dirs use the skill field for score.py. Mismatches break analyze after a
-    successful eval.
-    """
-    meta_path = submission_dir / "metadata.yaml"
-    if not meta_path.is_file():
-        return []
-    try:
-        meta = yaml.safe_load(meta_path.read_text()) or {}
-    except yaml.YAMLError:
-        return []
-    meta_name = meta.get("name")
-    if not meta_name:
-        return []
-
-    config_paths: list[Path]
-    if aeh_mode == "pairwise":
-        config_paths = [submission_dir / control_config, submission_dir / treatment_config]
-    else:
-        config_paths = [submission_dir / "eval.yaml"]
-
-    errors: list[str] = []
-    for path in config_paths:
-        if not path.is_file():
-            continue
-        try:
-            data = yaml.safe_load(path.read_text()) or {}
-        except yaml.YAMLError:
-            continue
-        skill = data.get("skill")
-        if skill and skill != meta_name:
-            errors.append(
-                f"{path.name}: skill '{skill}' must match metadata.name '{meta_name}' "
-                "(analyze reads reports/<submission-name>/report.json)"
-            )
     return errors
 
 
 def validate_submission(
     submission_dir: Path,
     eval_engine: EvalEngine = EvalEngine.AEH,
-    aeh_mode: str = "single",
-    aeh_control_config: str = "eval-control.yaml",
-    aeh_treatment_config: str = "eval-treatment.yaml",
+    aeh_mode: str | None = None,
+    aeh_control_config: str | None = None,
+    aeh_treatment_config: str | None = None,
 ) -> list[str]:
-    """Run submission validation and return the existing list of error messages."""
-    return validate_submission_report(
-        submission_dir, eval_engine, aeh_mode, aeh_control_config, aeh_treatment_config
-    ).errors
+    """Validate a standalone submission with the same mode resolution as a run."""
+    if eval_engine != EvalEngine.AEH:
+        return [f"Unsupported evaluation engine: {eval_engine}; expected aeh"]
+    try:
+        metadata = load_metadata(submission_dir, aeh_mode)
+    except ConfigurationError as exc:
+        return [str(exc)]
+    if aeh_control_config is not None:
+        metadata.aeh_control_config = aeh_control_config
+    if aeh_treatment_config is not None:
+        metadata.aeh_treatment_config = aeh_treatment_config
+    return validate_submission_report(submission_dir, metadata).errors
 
 
 def validate_submission_report(
     submission_dir: Path,
-    eval_engine: EvalEngine = EvalEngine.AEH,
-    aeh_mode: str = "single",
-    aeh_control_config: str = "eval-control.yaml",
-    aeh_treatment_config: str = "eval-treatment.yaml",
+    metadata: SubmissionMetadata,
+    *,
+    aeh_root: Path | None = None,
+    aeh_python: Path | None = None,
 ) -> SubmissionValidation:
-    """Retain the case input check separately so Compass can consume its result."""
-    logger.info("Validating submission: %s (eval_engine=%s)", submission_dir, eval_engine)
+    """Validate the resolved submission and record case-input evidence independently."""
     errors: list[str] = []
-
-    if eval_engine != EvalEngine.AEH:
-        return SubmissionValidation([f"Unsupported evaluation engine: {eval_engine}; expected aeh"])
-    metadata_errors, _ = _check_metadata_yaml(submission_dir)
-    errors.extend(metadata_errors)
-    errors.extend(
-        _check_aeh_structure(
-            submission_dir,
-            aeh_mode=aeh_mode,
-            control_config=aeh_control_config,
-            treatment_config=aeh_treatment_config,
-        )
-    )
-
     case_errors, case_count = _check_aeh_cases(submission_dir)
+    profiles = {}
+    pairwise = metadata.aeh_mode == "pairwise"
+    filenames = metadata.evaluation_files
+    if pairwise and (submission_dir / filenames[0]).resolve() == (submission_dir / filenames[1]).resolve():
+        errors.append("AEH pairwise: control and treatment must use different files")
+    checked_datasets = set()
+    for filename in filenames:
+        path = submission_dir / filename
+        if not path.is_file():
+            errors.append(
+                f"AEH pairwise: missing {filename}" if pairwise else "eval.yaml is required for AEH evaluation"
+            )
+            continue
+        if path.resolve().parent != submission_dir.resolve() or path.is_symlink():
+            errors.append(f"{filename}: config must be a regular file in the submission directory")
+            continue
+        try:
+            data, profile = _load_arm(path, aeh_root, aeh_python)
+        except yaml.YAMLError as exc:
+            errors.append(f"{filename} is not valid YAML: {exception_reason(exc)}")
+            continue
+        except (ValueError, OSError, subprocess.TimeoutExpired) as exc:
+            errors.append(f"{filename}: {exc}")
+            continue
+        if profile:
+            profiles[path] = data
+        errors.extend(_check_arm(path, data))
+        errors.extend(_check_aeh_plugin_dirs(submission_dir, path, data))
+        errors.extend(_check_aeh_tool_interception(submission_dir, path, data))
+        dataset = data.get("dataset") or {}
+        if not isinstance(dataset, dict):
+            errors.append(f"{filename}: dataset must be a mapping")
+        elif (root := str(dataset.get("path") or "cases")) not in checked_datasets:
+            checked_datasets.add(root)
+            errors.extend(_check_mock_mcp_servers(submission_dir, path, data))
+        if pairwise and filename == metadata.aeh_treatment_config:
+            errors.extend(_check_aeh_pairwise_contract(path, submission_dir, data))
+        execution = data.get("execution") or {}
+        skill = data.get("skill") or (execution.get("skill") if isinstance(execution, dict) else None)
+        if skill and skill != metadata.name:
+            errors.append(f"{filename}: skill '{skill}' must match metadata.name '{metadata.name}'")
     errors.extend(case_errors)
-    errors.extend(_check_aeh_skill_matches_metadata(submission_dir, aeh_mode, aeh_control_config, aeh_treatment_config))
-    if errors:
-        logger.warning("Validation failed with %d error(s)", len(errors))
-    else:
-        logger.info("Validation passed")
-    return SubmissionValidation(errors, case_errors, case_count)
+    return SubmissionValidation(errors, case_errors, case_count, profiles)

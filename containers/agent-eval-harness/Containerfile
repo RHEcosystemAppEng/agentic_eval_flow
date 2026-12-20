@@ -5,12 +5,12 @@ COPY --from=ghcr.io/astral-sh/uv:0.13.0 /uv /usr/local/bin/uv
 RUN dnf install -y git tar && dnf clean all
 COPY pyproject.toml README.md uv.lock /opt/agent-eval-harness/
 WORKDIR /opt/agent-eval-harness
-RUN uv export --frozen --no-dev --extra runner --extra llm --extra storage --extra observability --no-emit-project --no-hashes --output-file /tmp/runtime-requirements.txt \
+RUN uv export --frozen --no-dev --extra runner --extra llm --extra observability --no-emit-project --no-hashes --output-file /tmp/runtime-requirements.txt \
     && pip install --no-cache-dir -r /tmp/runtime-requirements.txt \
     && rm /tmp/runtime-requirements.txt
 ARG AEH_REPO=https://github.com/fullsend-ai/agent-eval-harness.git
-ARG AEH_SHA=8a15a8b687b5561903827805eaae8b438bde9954
-COPY abevalflow/execution/aeh-v1.57.1-judge.patch /tmp/aeh-judge.patch
+ARG AEH_SHA=56c620bae0abe89a19833abb73ad053b8a5e5797
+COPY abevalflow/execution/aeh-v1.73.0-judge.patch /tmp/aeh-judge.patch
 RUN git init /opt/aeh/source \
     && git -C /opt/aeh/source remote add origin "${AEH_REPO}" \
     && git -C /opt/aeh/source fetch --depth 1 origin "${AEH_SHA}" \

@@ -86,7 +86,6 @@ def test_phased_static_run_uses_real_scanner_processes(catalog, tmp_path):
         "report",
     ):
         assert main(["phase", name, "--if-selected", "--run-dir", str(config.output)]) == 0
-    assert main(["publish", "--run-dir", str(config.output)]) == 0
     assert load_run(config.output)[1].exit_code == 0
     assert (config.output / "reports/scorecard.json").is_file()
 
@@ -111,3 +110,65 @@ def test_catalog_identifier_environment_is_supported(catalog):
 def test_catalog_identifier_and_path_are_mutually_exclusive(catalog):
     with pytest.raises(ConfigurationError, match="Choose a skill path"):
         resolve_config({**catalog, "skill_id": "pack/demo"}, {})
+
+
+def test_reference_covers_public_cli_commands_and_flags():
+    """Catch missing command documentation as the CLI evolves."""
+    import argparse
+    from pathlib import Path
+
+    from abevalflow.cli.main import parser
+
+    reference = (Path(__file__).parents[1] / "Docs/cli.md").read_text().replace("--[no-]", "--")
+
+    def check(command):
+        for action in command._actions:
+            if isinstance(action, argparse._SubParsersAction):
+                for child in action.choices.values():
+                    assert f"`{child.prog.removeprefix('abeval ')}" in reference
+                    check(child)
+            elif action.help != argparse.SUPPRESS:
+                for flag in action.option_strings:
+                    if flag.startswith("--") and not flag.startswith("--no-"):
+                        assert flag in reference
+
+    check(parser())
+
+
+def test_batch_help_only_advertises_supported_skill_selection(capsys):
+    from abevalflow.cli.main import main
+
+    with pytest.raises(SystemExit) as exit_code:
+        main(["batch", "--help"])
+    assert exit_code.value.code == 0
+    help_text = capsys.readouterr().out
+    assert "--skill-ids" in help_text
+    assert "--skill-id " not in help_text and "--submission " not in help_text
+    assert "--backend" not in help_text
+
+
+def test_no_direct_storage_commands():
+    for args in (
+        ["publish", "--run-dir", "."],
+        ["run", "--persist", "postgres"],
+        ["batch", "--s3-bucket", "test", "--skill-ids", "pack/demo"],
+        ["plan", "--database-url", "test"],
+    ):
+        with pytest.raises(SystemExit) as error:
+            main(args)
+        assert error.value.code == 2
+
+
+def test_pinned_task_accepts_only_empty_persist(tmp_path):
+    batch = str(tmp_path / "batch")
+    results = str(tmp_path / "results")
+    commands = (
+        ["batch", "--output", batch, "--revision", "abc", "--tiers", "1"],
+        ["batch-results", "--batch-dir", batch, "--revision", "abc", "--tiers", "1", "--results-dir", results],
+    )
+    for command in commands:
+        for destination in ("postgres", "s3", "compass"):
+            with pytest.raises(SystemExit) as error:
+                main([*command, "--persist", destination, "--skill-ids"])
+            assert error.value.code == 2
+        assert main([*command, "--persist", "", "--skill-ids"]) == 0

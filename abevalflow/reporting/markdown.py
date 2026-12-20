@@ -149,8 +149,8 @@ def render_markdown(result: AnalysisResult) -> str:
     else:
         lines.append("## Comparison\n")
         if s.mean_reward_gap is not None:
-            lines.append(f"- **Mean reward gap (Uplift):** {s.mean_reward_gap:+.4f}")
-        else:
+            lines.append(f"- **Mean reward gap:** {s.mean_reward_gap:+.4f}")
+        if s.uplift is not None:
             lines.append(f"- **Uplift (pass rate gap):** {s.uplift:+.4f}")
         lines.append(f"- **Welch's t-test p-value:** {_fmt(s.ttest_p_value)}{_sig_marker(s.ttest_p_value)}")
         lines.append(f"- **Fisher's exact p-value:** {_fmt(s.fisher_p_value)}{_sig_marker(s.fisher_p_value)}")

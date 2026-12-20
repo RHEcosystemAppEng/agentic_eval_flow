@@ -1,167 +1,59 @@
-"""Submission review verdicts and blocking policy thresholds."""
+"""Review decisions in the actual workflow and persisted scorecards."""
 
 import json
+from unittest.mock import patch
 
-from abevalflow.gates.base import GateMode, GateType
-from abevalflow.gates.quality.llm_review import LLMReviewGate
+import pytest
+
+from abevalflow.config.runtime import resolve_config
+from abevalflow.gates.base import step_gate
+from abevalflow.results.diagnostics import EvidenceError
 from abevalflow.schemas import GatePolicy, GatePolicyItem
+from abevalflow.workflow.operations import Operations
+from abevalflow.workflow.service import create_result
 
 
-class TestLLMReviewGate:
-    """Tests for LLM review quality gate."""
+@pytest.mark.parametrize(
+    "mode,recommendation,score,threshold,verdict",
+    [
+        ("block", "fail", 0.8, 0.6, "pass"),
+        ("block", "warn", 0.55, None, "fail"),
+        ("block", "pass", 0.5, 0.6, "fail"),
+        ("block", "pass", 0.6, None, "pass"),
+        ("block", "fail", 0.0, 0.0, "pass"),
+        ("warn", "warn", 0.5, 0.6, "warn"),
+        ("warn", "fail", 0.9, 0.6, "fail"),
+        ("disabled", "pass", 0.8, 0.6, "pass"),
+    ],
+)
+def test_review_policy_uses_assessment_without_rereading_artifact(
+    catalog, mode, recommendation, score, threshold, verdict
+):
+    config = resolve_config(catalog, {})
+    policy = GatePolicy(gates={"quality": GatePolicyItem(mode=mode, threshold=threshold)})
+    config.metadata.gate_policy = policy
+    ops = Operations(config)
+    with patch("abevalflow.review.service.ReviewService") as service:
+        service.return_value.review_submission.return_value = {"overall_score": score, "recommendation": recommendation}
+        step = ops.submission_review(create_result(config))
+        service.return_value.review_submission.assert_called_once_with(ops.submission, ops.skill)
+    gate = step_gate(step, policy)
+    assert step.verdict == verdict
+    assert step.blocking == (mode == "block")
+    assert gate.mode == mode
+    assert gate.passed == (verdict != "fail")
+    assert gate.policy_key == "llm-review"
+    assert gate.score == score
+    saved = json.loads((ops.reports / "_ai_review.json").read_text())
+    assert saved["recommendation"] == recommendation
+    if step.blocking:
+        assert saved["passed"] == gate.passed
 
-    def test_evaluate_disabled(self, tmp_path):
-        policy = GatePolicy(gates={"quality": GatePolicyItem(mode=GateMode.DISABLED)})
-        gate = LLMReviewGate()
-        result = gate.evaluate(tmp_path, policy)
 
-        assert result.gate_type == GateType.QUALITY
-        assert result.gate_name == "quality"
-        assert result.policy_key == "llm-review"
-        assert result.details["reviewer"] == "llm-review"
-        assert result.passed is True
-        assert result.mode == GateMode.DISABLED
-
-    def test_evaluate_no_review_file(self, tmp_path):
-        policy = GatePolicy()
-        gate = LLMReviewGate()
-        result = gate.evaluate(tmp_path, policy)
-
-        assert result.passed is True
-        assert "not_found" in result.details.get("status", "")
-
-    def test_evaluate_pass_recommendation(self, tmp_path):
-        review_data = {
-            "dimensions": {
-                "coherence": {"score": 0.8, "finding": "Good coherence"},
-                "coverage": {"score": 0.7, "finding": "Adequate coverage"},
-                "clarity": {"score": 0.9, "finding": "Very clear"},
-                "feasibility": {"score": 0.75, "finding": "Feasible"},
-                "robustness": {"score": 0.65, "finding": "OK robustness"},
-            },
-            "overall_score": 0.76,
-            "recommendation": "pass",
-            "summary": "Overall good submission",
-        }
-        (tmp_path / "_ai_review.json").write_text(json.dumps(review_data))
-
-        policy = GatePolicy()
-        gate = LLMReviewGate()
-        result = gate.evaluate(tmp_path, policy)
-
-        assert result.passed is True
-        assert result.score == 0.76
-        assert result.details["recommendation"] == "pass"
-
-    def test_evaluate_fail_recommendation(self, tmp_path):
-        review_data = {
-            "dimensions": {
-                "coherence": {"score": 0.3, "finding": "Poor coherence"},
-                "coverage": {"score": 0.4, "finding": "Low coverage"},
-                "clarity": {"score": 0.5, "finding": "Unclear"},
-                "feasibility": {"score": 0.3, "finding": "Not feasible"},
-                "robustness": {"score": 0.2, "finding": "Very weak"},
-            },
-            "overall_score": 0.34,
-            "recommendation": "fail",
-            "summary": "Major issues",
-        }
-        (tmp_path / "_ai_review.json").write_text(json.dumps(review_data))
-
-        policy = GatePolicy()
-        gate = LLMReviewGate()
-        result = gate.evaluate(tmp_path, policy)
-
-        assert result.passed is False
-        assert len(result.findings) > 0  # Should have findings for low scores
-
-    def test_evaluate_warn_recommendation_block_mode(self, tmp_path):
-        review_data = {
-            "dimensions": {
-                "coherence": {"score": 0.55, "finding": "OK coherence"},
-                "coverage": {"score": 0.5, "finding": "Marginal coverage"},
-                "clarity": {"score": 0.6, "finding": "Clear enough"},
-                "feasibility": {"score": 0.55, "finding": "Probably feasible"},
-                "robustness": {"score": 0.5, "finding": "Weak"},
-            },
-            "overall_score": 0.54,
-            "recommendation": "warn",
-            "summary": "Marginal submission",
-        }
-        (tmp_path / "_ai_review.json").write_text(json.dumps(review_data))
-
-        policy = GatePolicy(gates={"quality": GatePolicyItem(mode=GateMode.BLOCK, threshold=0.6)})
-        gate = LLMReviewGate()
-        result = gate.evaluate(tmp_path, policy)
-
-        # In block mode with threshold 0.6, score 0.54 should fail
-        assert result.passed is False
-        assert result.threshold == 0.6
-
-    def test_evaluate_warn_recommendation_warn_mode(self, tmp_path):
-        review_data = {
-            "dimensions": {
-                "coherence": {"score": 0.55, "finding": "OK"},
-            },
-            "overall_score": 0.55,
-            "recommendation": "warn",
-            "summary": "Marginal",
-        }
-        (tmp_path / "_ai_review.json").write_text(json.dumps(review_data))
-
-        policy = GatePolicy(gates={"quality": GatePolicyItem(mode=GateMode.WARN)})
-        gate = LLMReviewGate()
-        result = gate.evaluate(tmp_path, policy)
-
-        # In warn mode, warn recommendation passes
-        assert result.passed is True
-
-    def test_block_mode_fail_recommendation_high_score(self, tmp_path):
-        """In BLOCK mode, score threshold is authoritative - fail recommendation can be overridden."""
-        review_data = {
-            "dimensions": {
-                "coherence": {"score": 0.7, "finding": "Good"},
-                "coverage": {"score": 0.65, "finding": "Acceptable"},
-            },
-            "overall_score": 0.65,  # Above default threshold of 0.6
-            "recommendation": "fail",  # LLM says fail
-            "summary": "Some concerns",
-        }
-        (tmp_path / "_ai_review.json").write_text(json.dumps(review_data))
-
-        policy = GatePolicy(gates={"quality": GatePolicyItem(mode=GateMode.BLOCK, threshold=0.6)})
-        gate = LLMReviewGate()
-        result = gate.evaluate(tmp_path, policy)
-
-        # In BLOCK mode, 0.65 >= 0.6 threshold means PASS despite fail recommendation
-        assert result.passed is True
-        assert "upstream: fail" in result.message
-
-    def test_block_mode_pass_recommendation_low_score(self, tmp_path):
-        """In BLOCK mode, score below threshold fails even if recommendation is pass."""
-        review_data = {
-            "dimensions": {
-                "coherence": {"score": 0.5, "finding": "OK"},
-            },
-            "overall_score": 0.5,  # Below threshold
-            "recommendation": "pass",  # LLM says pass
-            "summary": "Looks fine",
-        }
-        (tmp_path / "_ai_review.json").write_text(json.dumps(review_data))
-
-        policy = GatePolicy(gates={"quality": GatePolicyItem(mode=GateMode.BLOCK, threshold=0.6)})
-        gate = LLMReviewGate()
-        result = gate.evaluate(tmp_path, policy)
-
-        # In BLOCK mode, 0.5 < 0.6 threshold means FAIL despite pass recommendation
-        assert result.passed is False
-        assert "upstream: pass" in result.message
-
-    def test_block_mode_missing_artifact_fails(self, tmp_path):
-        """In BLOCK mode, missing _ai_review.json fails the gate."""
-        policy = GatePolicy(gates={"quality": GatePolicyItem(mode=GateMode.BLOCK)})
-        gate = LLMReviewGate()
-        result = gate.evaluate(tmp_path, policy)
-
-        assert result.passed is False
-        assert "required in block mode" in result.message
+@pytest.mark.parametrize("score", [None, False, -0.01, 1.01, float("nan"), "0.5"])
+def test_blocking_review_requires_valid_score(catalog, score):
+    config = resolve_config(catalog, {})
+    config.metadata.gate_policy = GatePolicy(default_mode="block")
+    ops = Operations(config)
+    with pytest.raises(EvidenceError, match="score"):
+        ops._record_review("submission-review", {"overall_score": score, "recommendation": "pass"})

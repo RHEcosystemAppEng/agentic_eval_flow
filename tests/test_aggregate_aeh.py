@@ -12,7 +12,6 @@ from abevalflow.report import AnalysisResult
 from abevalflow.reporting.markdown import render_markdown
 from abevalflow.results.aeh import (
     _case_reward,
-    _extract_mean_reward,
     _load_execution_metadata,
     _trials_from_per_case,
     aggregate_pairwise_run,
@@ -589,7 +588,7 @@ class TestExtractMeanReward:
                 },
             },
         )
-        assert _extract_mean_reward(run_dir) is None
+        assert aggregate_single_run(run_dir)["mean_reward"] is None
         report = aggregate_single_run(run_dir, eval_engine="aeh")
         assert report["mean_reward"] is None
         assert report["summary"]["treatment"]["mean_reward"] is None
@@ -627,7 +626,7 @@ class TestExtractMeanReward:
                 "judges": {"prioritization_recall": {"mean": 5.0}},
             },
         )
-        assert _extract_mean_reward(run_dir) == 1.0
+        assert aggregate_single_run(run_dir)["mean_reward"] == 1.0
         report = aggregate_single_run(run_dir)
         assert report["mean_reward"] == 1.0
         assert report["per_case"]["morning-briefing"]["prioritization_recall"]["value"] == 5
@@ -671,10 +670,11 @@ class TestExtractMeanReward:
                 "judges": {"quality": {"mean": 1.0}},
             },
         )
-        assert _extract_mean_reward(run_dir) == 0.0  # no config: Likert-floor heuristic
-        assert _extract_mean_reward(run_dir, score_ranges={"quality": (0.0, 1.0)}) == 1.0
+        assert aggregate_single_run(run_dir)["mean_reward"] == 0.0  # no config: Likert-floor heuristic
+        assert aggregate_single_run(run_dir, config_path=config)["mean_reward"] == 1.0
 
         report = aggregate_single_run(run_dir, config_path=config)
+        assert report["summary"]["uplift"] is None
         assert report["mean_reward"] == 1.0
         assert report["trials"]["treatment"][0]["reward"] == 1.0
         assert report["recommendation"] == "pass"
@@ -715,7 +715,7 @@ class TestExtractMeanReward:
                 },
             },
         )
-        assert _extract_mean_reward(run_dir) == 0.0
+        assert aggregate_single_run(run_dir)["mean_reward"] == 0.0
         report = aggregate_single_run(run_dir, eval_engine="aeh")
         assert report["mean_reward"] == 0.0
         assert report["summary"]["treatment"]["n_passed"] == 0
@@ -763,3 +763,45 @@ def test_missing_control_has_no_invented_mean_reward_or_gap(tmp_path):
     report = aggregate_pairwise_run(treatment, tmp_path / "absent-control")
     assert report["summary"]["control"]["mean_reward"] is None
     assert report["summary"]["mean_reward_gap"] is None
+
+
+@pytest.mark.parametrize("bad", [None, float("nan"), float("inf"), True, "1.0", -0.1, 1.1])
+def test_native_incomplete_reward_does_not_fall_back_to_the_mean(tmp_path, bad):
+    _write_summary(
+        tmp_path,
+        {
+            "per_case": {"one": {"check": {"value": True}}},
+            "case_rewards": {"one": bad},
+            "mean_reward": 1.0,
+        },
+    )
+    report = aggregate_single_run(tmp_path)
+    assert report["mean_reward"] is None
+    assert report["summary"]["treatment"]["n_errors"] == 1
+
+
+def test_native_formula_is_authoritative_but_incomplete_weighted_evidence_is_unavailable(tmp_path):
+    config = tmp_path / "eval.yaml"
+    config.write_text("reward: {weights: {one: 1, two: 2}}\n")
+    cases = {
+        "ok": {"one": {"value": 0.8}, "two": {"value": 1.0}},
+        "incomplete": {"one": {"value": 0.8}, "two": {"value": None, "error_type": "Timeout"}},
+    }
+    _write_summary(tmp_path, {"per_case": cases, "case_rewards": {"ok": 0.3, "incomplete": 0.8}})
+    report = aggregate_single_run(tmp_path, config_path=config)
+    assert {t["trial_name"]: t["reward"] for t in report["trials"]["treatment"]} == {"ok": 0.3, "incomplete": None}
+    assert report["mean_reward"] is None
+    assert report["per_case"]["incomplete"]["two"]["error"] == "Timeout"
+
+
+def test_mismatched_case_ids_have_no_uplift(tmp_path):
+    for arm in ("treatment", "control"):
+        _write_summary(tmp_path / arm, {"per_case": {arm: {"ok": {"value": True}}}, "case_rewards": {arm: 1}})
+    assert aggregate_pairwise_run(tmp_path / "treatment", tmp_path / "control")["summary"]["uplift"] is None
+
+
+def test_no_uplift_if_both_arms_omit_the_same_case(tmp_path):
+    for arm in ("treatment", "control"):
+        _write_summary(tmp_path / arm, {"per_case": {"a": {"ok": {"value": True}}}, "case_rewards": {"a": 1}})
+    report = aggregate_pairwise_run(tmp_path / "treatment", tmp_path / "control", expected_cases={"a", "b"})
+    assert report["summary"]["uplift"] is None

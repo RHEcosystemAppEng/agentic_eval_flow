@@ -33,7 +33,10 @@ their filenames with `aeh_control_config` and `aeh_treatment_config`.
 certification policy, resource limits, and advisory-review
 settings. Unknown fields are rejected. `security_scan` remains accepted for
 existing catalog metadata; the shared task always runs deterministic Tier A
-scans, and `gate_policy` controls scorecard treatment. The unused
+scans. The operational policy checks the declared `cpus`, `memory_mb` and
+`agent_timeout_sec`. These metadata declarations do not set Harbor resources.
+Use `execution.agent_timeout` and `execution.verifier_timeout` in the evaluation
+YAML to set positive integer deadlines in seconds. The unused
 `security_scan_use_llm` input has been removed. `experiment.n_trials` remains accepted
 for existing catalog metadata; AEH's own configuration controls execution.
 
@@ -42,7 +45,58 @@ case dataset. `runner.plugin_dirs` entries resolve relative to the submission
 directory and contain the relevant `SKILL.md` files. If `skill` is declared,
 it must match metadata's `name` so report paths agree across steps.
 
-Set the model and effort in each evaluation file. The v5.2 runner reads the
+## Evaluation policy
+
+With no `gate_policy` section, an evaluation failure blocks the CLI run and
+reviews remain advisory. An explicit policy uses its `default_mode` (default
+`warn`) for unspecified categories. Set `gates.evaluation.mode` to `block`
+to require a passing evaluation. The default threshold is 0.5. Single mode
+uses mean treatment reward. Pairwise mode uses treatment wins divided by
+wins, losses, ties and comparison errors. A complete all-tie result passes.
+`minimum_reward` can additionally require an absolute treatment score.
+
+The submission review uses the selected skill, evaluation files and up to
+three cases. For a blocking `quality` policy, the numeric review threshold
+defaults to 0.6 and takes precedence over the model's recommendation.
+The scorecard's combination rule is separate from the CLI exit code and
+the [Tekton gate](cli.md#sequential-batch-commands).
+
+## Share settings between arms
+
+CLI 0.8.0 uses [AEH 1.73 profiles](https://github.com/fullsend-ai/agent-eval-harness/blob/v1.73.0/website/reference/config/extends.md).
+This version has no native `evals.json` loader for these submissions.
+Run `abeval runtime install` once before
+validating an inherited profile. Flat YAML still validates offline. Place the
+base and its profiles in the same submission directory. The CLI resolves
+profiles with AEH and writes only to the staged workspace.
+
+Keep the dataset, model, output path, per-case judges and reward weights in
+`eval-control.yaml`. A treatment can add just the skill and comparison judge.
+
+```yaml
+extends: eval-control.yaml
+execution: {skill: my-skill}
+runner:
+  plugin_dirs: !replace [../../../my-plugin]
+judges:
+  - name: pairwise
+    type: llm
+    prompt: |
+      Compare A and B for {{ inputs }} using {{ annotations }}.
+      Return JSON with reasoning and preferred (A, B or tie).
+```
+
+AEH merges named judges. Use `!replace` to drop the control's MCP-only
+directory when loading the treatment. With no explicit mode, either arm
+filename selects pairwise validation. An incomplete pair fails validation.
+For a standalone run, use `eval.yaml` alone or set `aeh_mode: single` explicitly.
+The `--aeh-mode single` or `--aeh-mode pairwise` flag takes precedence over
+metadata for that invocation. Validation, review and execution use the selected
+files. Single runs have a treatment score and no uplift.
+
+## Models and effort
+
+The runner reads the
 control and treatment independently. The trial uses `runner.effort` for the
 agent. Each prompt judge can override its model with `model` and set its own
 `reasoning_effort`, including the treatment's final `pairwise` judge.
@@ -62,7 +116,7 @@ judges:
     prompt: "Grade the output against {{ annotations }}. Output: {{ outputs }}"
 ```
 
-For Anthropic-compatible RITS models, v5.2 sends the effort to the gateway
+For Anthropic-compatible RITS models, the runner sends the effort to the gateway
 with both trial and judge requests. Prompt judges accept `low`, `medium`,
 `high` or `max` when supported by the selected model. Deterministic checks
 have no model or effort. Leave the pipeline's model overrides empty to use
@@ -106,9 +160,11 @@ calls, evidence, and outcomes. The agent should receive the task in
 annotations and check actual calls against it when order or arguments matter.
 
 For numeric LLM judges, state the score anchors in the prompt and set
-`feedback_type: float` with `score_range: [0, 1]`. For a weighted reward, the
-framework divides the weighted sum of applicable judge values by their total
-weight. A judge explicitly skipped by its `if` condition contributes no weight.
+`feedback_type: float` with `score_range: [0, 1]`. Without a `reward` section,
+AEH applies Boolean gates and averages normalized numeric judges. Its default
+numeric range is `[1, 5]`, so declare the range explicitly for unit scores.
+For a weighted reward, AEH divides the weighted sum of applicable judge values
+by their total weight. A judge explicitly skipped by its `if` condition contributes no weight.
 A missing or errored weighted judge leaves the score unavailable. With
 `reward.gate: true` (the default for a configured reward), any false Boolean
 judge can zero a scored case. To require every case to satisfy a workflow
@@ -131,7 +187,7 @@ abeval validate submission submissions/rh-sre/system-context
 Put shared schemas at
 `submissions/<pack>/mcp-servers/<server>/schema.json` and per-case fixtures at
 `cases/<case-id>/mock-mcps/<server>/fixture.json`. Fixtures use
-`{"sequence": [...]}`. The pack's `mcps.json` supplies MCP configuration.
+`{"sequence": [...]}`. The pack's `mcps.json` supplies server names.
 
 The MCP preparation service resolves matching servers to the trial image's
 `/opt/mock-mcp/src/server.py` executable and declares them through Harbor's native
@@ -142,8 +198,8 @@ generated `<pack>-mcp-only` sibling to expose the same tools without a skill. Mi
 receive an empty sequence, retaining the mock server's existing schema fallback.
 Evaluation trials register only fixture-backed stdio mock servers. Other servers
 from the pack are excluded from both control and treatment. A submission without
-MCP fixtures registers no MCP servers. Mock substitution removes the real
-endpoint's authentication fields because the fixture server does not use them.
+MCP fixtures registers no MCP servers. Real commands, URLs and authentication
+fields stay out of the generated mock declarations.
 
 Annotations and referenced ground-truth files are staged under `tests/cases/`
 for the verifier and are not copied into the agent workspace. Verifier scripts

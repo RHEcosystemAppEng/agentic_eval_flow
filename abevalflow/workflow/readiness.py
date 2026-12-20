@@ -34,13 +34,12 @@ def check_readiness(config: RuntimeConfig, *, cluster: bool = True) -> list[dict
             "Review requires LLM base URL, model, and API key",
         )
     if 2 in config.tiers:
-        for module in ("harbor", "kubernetes"):
-            record(module, importlib.util.find_spec(module) is not None, "Install abevalflow[runner]")
+        record("kubernetes", importlib.util.find_spec("kubernetes") is not None, "Install abevalflow[runner]")
         from abevalflow.execution.runtime import RuntimeUnavailable, resolve_runtime
 
         try:
             runtime = resolve_runtime(config.aeh_root, config.aeh_python)
-            record("aeh-runtime", True, str(runtime.root))
+            record("aeh-runtime", runtime.check(), str(runtime.root))
         except RuntimeUnavailable as exc:
             runtime = None
             record("aeh-runtime", False, str(exc))
@@ -92,14 +91,4 @@ def check_readiness(config: RuntimeConfig, *, cluster: bool = True) -> list[dict
                 api.close()
             except Exception as exc:
                 record("cluster", False, f"Cluster readiness failed ({type(exc).__name__})")
-    if "postgres" in config.persist:
-        record("postgres-config", bool(config.database_url), "Supply ABEVAL_DATABASE_URL or DATABASE_URL")
-        record("postgres-client", importlib.util.find_spec("sqlalchemy") is not None, "Install abevalflow[storage]")
-    if "s3" in config.persist:
-        record(
-            "s3-config",
-            bool(config.s3_endpoint and config.s3_access_key and config.s3_secret_key),
-            "Supply S3 endpoint, access key, and secret key",
-        )
-        record("s3-client", importlib.util.find_spec("minio") is not None, "Install abevalflow[storage]")
     return checks

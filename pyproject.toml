@@ -1,6 +1,6 @@
 [project]
 name = "abevalflow"
-version = "0.7.1"
+version = "0.8.0"
 description = "Installable skill validation and AEH evaluation workflows"
 readme = "README.md"
 license = "Apache-2.0"
@@ -10,7 +10,6 @@ dependencies = [
     "harness-eval==8.0.1",
     "pydantic>=2.0",
     "pyyaml>=6.0",
-    "tenacity>=8.2",
     "tomli-w>=1.1,<2",
 ]
 
@@ -19,24 +18,21 @@ abeval = "abevalflow.cli.main:main"
 
 [project.optional-dependencies]
 llm = ["openai>=1.0"]
-storage = ["sqlalchemy>=2.0", "psycopg[binary]>=3.1", "minio>=7.0"]
 runner = [
     "harbor==0.25.0",
+    "litellm<1.107",  # Match the AEH 1.73 Harbor extra in the runner image.
     "kubernetes>=32.0.0,<37",
     "anthropic[vertex]",
     "jinja2>=3.1",
     "truststore>=0.9,<1",
 ]
-all = ["abevalflow[llm,storage,runner,observability]"]
+all = ["abevalflow[llm,runner,observability]"]
 observability = [
     "opentelemetry-api>=1.20",
     "opentelemetry-sdk>=1.20",
     "opentelemetry-exporter-otlp-proto-grpc>=1.20",
 ]
 dev = [
-    "sqlalchemy>=2.0",
-    "psycopg[binary]>=3.1",
-    "minio>=7.0",
     "openai>=1.0",
     "pytest>=8.0",
     "pytest-cov>=4.1",

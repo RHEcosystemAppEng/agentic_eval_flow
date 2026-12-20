@@ -1,5 +1,6 @@
 """AEH workflow integration using controlled engine and review boundaries."""
 
+import json
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -50,7 +51,7 @@ def test_tier2_orchestration_aggregates_real_report_contract(catalog, mode):
     config = resolve_config({**catalog, "tiers": "2", "trial_image": "trial-image"}, {})
     runner = MagicMock()
 
-    def single(evaluation, output, run_id, **kwargs):
+    def single(evaluation, output, **kwargs):
         write_evaluation(output)
         return 0
 
@@ -85,7 +86,7 @@ def test_tier2_orchestration_aggregates_real_report_contract(catalog, mode):
 
 def test_submission_review_is_default_on_for_tier2(catalog):
     prepare_submission(catalog, skip_review=False)
-    config = resolve_config({**catalog, "tiers": "2"}, {})
+    config = resolve_config({**catalog, "tiers": "2", "trial_image": "trial:test"}, {})
     review = MagicMock()
     review.review_submission.return_value = {
         "recommendation": "warn",
@@ -99,17 +100,20 @@ def test_submission_review_is_default_on_for_tier2(catalog):
         result = run(config)
     review.review_submission.assert_called_once()
     assert next(s for s in result.steps if s.name == "submission-review").verdict == "warn"
-    assert (config.output / "reports/_ai_review.json").is_file()
+    assert (
+        json.loads((config.output / "reports/_ai_review.json").read_text())["token_usage"]
+        == review.review_submission.return_value["token_usage"]
+    )
     assert result.exit_code == 3
     assert next(s for s in result.steps if s.name == "report").status == "completed"
 
 
 def test_advisory_review_error_does_not_prevent_agent_execution(catalog):
     prepare_submission(catalog, skip_review=False)
-    config = resolve_config({**catalog, "tiers": "2"}, {})
+    config = resolve_config({**catalog, "tiers": "2", "trial_image": "trial:test"}, {})
     runner = MagicMock()
 
-    def execute(evaluation, output, run_id, **kwargs):
+    def execute(evaluation, output, **kwargs):
         write_evaluation(output)
         return 0
 
@@ -127,10 +131,10 @@ def test_advisory_review_error_does_not_prevent_agent_execution(catalog):
 
 def test_aehruntime_failure_is_not_a_quality_failure(catalog, capsys):
     prepare_submission(catalog)
-    config = resolve_config({**catalog, "tiers": "2"}, {})
+    config = resolve_config({**catalog, "tiers": "2", "trial_image": "trial:test"}, {})
     runner = MagicMock()
 
-    def execute(evaluation, output, run_id, **kwargs):
+    def execute(evaluation, output, **kwargs):
         write_evaluation(output)
         return 5
 
@@ -143,3 +147,43 @@ def test_aehruntime_failure_is_not_a_quality_failure(catalog, capsys):
     assert "treatment=5" in step.reason
     assert "Tier 2 evaluate error/unavailable" in capsys.readouterr().err
     assert result.exit_code == 3
+    card = yaml.safe_load((config.output / "reports/scorecard.json").read_text())
+    gate = next(g for g in card["gates"] if g["policy_key"] == "aeh")
+    assert gate["gate_name"] == "evaluation"
+    assert gate["gate_type"] == "engine"
+    assert gate["details"]["scoring_unavailable"]
+    assert not gate["passed"]
+
+
+def test_missing_trial_image_stops_before_task_generation(catalog):
+    prepare_submission(catalog)
+    config = resolve_config({**catalog, "tiers": "2"}, {})
+    with patch("abevalflow.execution.harbor.HarborRunner") as runner:
+        result = run(config)
+        runner.assert_not_called()
+    step = next(s for s in result.steps if s.name == "evaluate")
+    assert step.status == "error" and "--trial-image" in step.reason
+    assert result.exit_code == 3
+
+
+@pytest.mark.parametrize(
+    "policy,mode,exit_code,summary",
+    [("", "block", 1, "fail"), ("gate_policy: {default_mode: warn}", "warn", 0, "warn")],
+)
+def test_default_gate_enforcement_matches_the_workflow(catalog, policy, mode, exit_code, summary):
+    prepare_submission(catalog)
+    with (catalog["submission"] / "metadata.yaml").open("a") as metadata:
+        metadata.write(policy + "\n")
+    config = resolve_config({**catalog, "tiers": "2", "trial_image": "trial:test"}, {})
+
+    def low_reward(evaluation, output, **kwargs):
+        output.mkdir(parents=True)
+        (output / "summary.yaml").write_text("mean_reward: 0.1\nper_case: {case-001: {ok: {value: false}}}\n")
+        return 0
+
+    with patch("abevalflow.execution.harbor.HarborRunner.run_single", side_effect=low_reward):
+        result = run(config)
+    assert result.exit_code == exit_code
+    card = yaml.safe_load((config.output / "reports/scorecard.json").read_text())
+    assert next(g for g in card["gates"] if g["policy_key"] == "aeh")["mode"] == mode
+    assert card["recommendation"] == summary

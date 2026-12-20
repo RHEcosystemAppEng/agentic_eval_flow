@@ -24,7 +24,7 @@ For the trial, use `make push-aeh-trial` with the same assignments and inspect t
 
 | Build target | Tag suffix | Contents |
 |---|---|---|
-| `agent-eval-harness` | `runner` | Complete evaluation CLI with included scanners, storage/model clients, and the pinned AEH runtime. |
+| `agent-eval-harness` | `runner` | Complete evaluation CLI with included scanners, model clients, and the pinned AEH runtime. |
 | `aeh-trial` | `trial` | Claude Code, native AEH verifier, and stdio mock MCP executable. |
 
 Resulting tags use `<repository>:<version>-<suffix>`. `make push-agent-eval-harness`
@@ -33,6 +33,15 @@ and configure consumers with immutable digests. The local CLI selects the trial
 image with `--trial-image`. For local Podman/Docker scanning, set
 `--security-image` and `--quality-image` to your published evaluation image;
 both flags can use the same reference. No scanner image is selected implicitly.
+
+## rh-sre v10 runtime pins
+
+These linux/amd64 images pair CLI 0.8.0 with AEH 1.73.0. Both rh-sre events use the same pinned values.
+
+| Input | Image |
+|---|---|
+| `evaluation-image` | `quay.io/ecosystem-appeng/konflux-skill-evaluation/aeh-skill-eval:v10-runner@sha256:018633775aac7dd6899ed3bb0e76f2b0ddaedffda5a563a424f04b1ee5544d23` |
+| `trial-image` | `quay.io/ecosystem-appeng/konflux-skill-evaluation/aeh-skill-eval:v10-trial@sha256:7b8c07fcb9c642cffe6364e151d732c8c0307b3069a1ab1540c743831a6d303a` |
 
 ## Telco v5.2 runtime pins
 
@@ -55,18 +64,9 @@ It uses the existing `v1.0.2-trial` image.
 Release `v1.0.5-runner` added explicit score breakdowns and absolute treatment reward gates.
 It uses the existing `v1.0.2-trial` image.
 
-Release `v1.0.4-runner` contains CLI `0.5.0`, including PostgreSQL evidence schema
-v2, plugin summaries, aspect-level scores with component drill-down, and uploaded
-report references. It retains Harbor `0.25.0`, sequential batches, and explicit
-TLS configuration. Use it with the existing `v1.0.2-trial`, which includes the
-opt-in Python TLS hook for upstream judges. PostgreSQL publication requires a
-fresh schema v2 database; see
-[persistence](persistence.md). Skill loading, fixtures, and evaluation definitions
-are unchanged.
-
 ## Dependency ownership
 
-The evaluation image exports its scanner, runner, model, storage, and tracing
+The evaluation image exports its scanner, runner, model and tracing
 dependencies from `uv.lock`, installs those exact versions, then installs the CLI.
 Harbor and the Kubernetes client orchestrate trials. Local installs and the
 evaluation image use the same scanner packages.
@@ -81,13 +81,18 @@ CLI 0.7.1 supplies an internal quality adapter to preserve the report and securi
 contract after upstream removed its submission command. Quality scanner images
 must contain this adapter; see [scanner upgrade compatibility](scanner-upgrade.md).
 
-Both AEH images install the complete AEH release `v1.57.1`, pinned to commit
-`8a15a8b687b5561903827805eaae8b438bde9954`. Both images and the local
-runtime installer apply the same
-[judge backport](../abevalflow/execution/aeh-v1.57.1-judge.patch). The backport
-normalizes Harbor traces, supports a per-judge completion budget, and records
-truncated tool verdicts as judge errors. Revalidate the patch when changing the
-base revision. The local installer includes the patch checksum in its cache
+The CLI 0.8.0 Containerfiles and local installer pin [AEH v1.73.0](https://github.com/fullsend-ai/agent-eval-harness/releases/tag/v1.73.0)
+at `56c620bae0abe89a19833abb73ad053b8a5e5797`. Build and pin a matching
+runner and trial image before enabling inherited profiles in CI. The published
+v5.2 digests above predate this support.
+
+Both images and the local installer apply the same
+[judge compatibility patch](../abevalflow/execution/aeh-v1.73.0-judge.patch).
+It renders shared case inputs and annotations for both comparison orders,
+normalizes tool and response traces, preserves RITS effort and judge budgets,
+and records truncated tool verdicts as judge errors. It also carries per-case
+verifier rewards and judge errors into the AEH summary so the CLI can use the
+native scores. Revalidate the patch when changing the base revision. The local installer includes the patch checksum in its cache
 key. Each image retains the complete AEH checkout, including its templates,
 skills, and license, and installs it editable.
 
@@ -95,9 +100,10 @@ The mock server uses commit `f68734ac68e504f4856c7a1d25e01919b95b3bb7`.
 `MOCK_SHA` requires a full commit SHA. Claude Code is pinned through
 `CLAUDE_CODE_VERSION` in the trial Containerfile.
 
-MCP servers are declared through native Harbor task configuration. No loader,
-subprocess, or HTTP-client monkeypatches are installed. Workload Secrets must
-use SDK variable names, and internal endpoints must have trusted certificates.
+MCP servers are declared through native Harbor task configuration.
+Workload Secrets use SDK variable names. Certificate verification is enabled
+by default. The trial image includes the opt-in Python TLS compatibility
+hook. See [TLS configuration](../README.md#local-orchestration-with-remote-trials).
 See [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md).
 
 All runtime images use an unprivileged user and writable group-0 directories

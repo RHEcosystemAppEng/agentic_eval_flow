@@ -16,7 +16,7 @@ The following checks are the values projected inline for release policy.
 | `skillsaw-security-validation` | `skillsaw_finding_count` | Nonnegative integer |
 | `skillspector-security-validation` | `skillspector_risk_score_100` | 0–100 risk score |
 
-Numeric values use the existing one-decimal database rounding convention.
+Numeric values round half up to one decimal place.
 Behavior is the treatment mean reward, including pairwise evaluations; it is
 not pairwise win rate or the authored evaluation gate's pass/fail score.
 There is currently one security scan score and one quality scan score. Advanced
@@ -32,6 +32,21 @@ Missing numeric evidence is `null, available: false`; a measured zero is
 `0.0, available: true`. Structure remains Boolean and reports unavailable as
 `false, available: false`. Scores from another run or revision are rejected.
 An unrequested or unavailable behavior score is not taken from an older run.
+
+## What the publisher needs
+
+The evaluator writes 22 observations per skill. The post-build integration
+scenario verifies the attestation and report digest, then adds registration
+and ownership, declared dependencies and signed build provenance. Only that
+scenario needs publishing credentials.
+
+Run both tiers and enable skill review to collect the model-based observations.
+`pairwise-performance-uplift` is 100 times the treatment pass rate minus
+100 times the control pass rate, in percentage points. The full report carries
+this measurement. Single mode, missing scores, duplicate or mismatched cases
+and incomplete coverage of the validated dataset leave it unavailable.
+Skillsaw records whether it found issues and the finding count. SkillSpector
+records risk only for a complete static scan. Each scanner has its own status.
 
 ## Chains result and full archive
 

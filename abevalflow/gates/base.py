@@ -1,19 +1,20 @@
-"""Base schemas for gate results.
+"""Scorecard gate records shared by workflow reports and evidence exports."""
 
-Gates are evaluation checkpoints that produce standardized results.
-Three types exist:
-- Engine gates: the AEH evaluation adapter
-- Security gates: security scanners (Cisco, Snyk)
-- Quality gates: quality reviewers (LLM review)
-
-Each gate produces a GateResult with a normalized score and pass/fail status.
-"""
+from __future__ import annotations
 
 from datetime import UTC, datetime
 from enum import StrEnum
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel, Field
+
+from abevalflow.scoring import score_scan_findings
+
+if TYPE_CHECKING:
+    from abevalflow.results.run import StepResult
+    from abevalflow.schemas import GatePolicy
+
+TOOLS = {"security": "cisco", "quality": "skillmd-quality", "submission-review": "llm-review", "evaluate": "aeh"}
 
 
 class GateType(StrEnum):
@@ -68,18 +69,7 @@ class Finding(BaseModel):
 
 
 class GateResult(BaseModel):
-    """Standardized result from any gate evaluation.
-
-    All gates (engine, security, quality) produce this common format,
-    enabling unified scorecard aggregation and policy enforcement.
-
-    Gate naming conventions:
-        - gate_name: Category name (evaluation, security, quality) used in Compass facts
-        - policy_key: Implementation name (harbor, cisco, llm-review) used for policy lookup
-
-    This separation allows category-based naming in external systems (Compass) while
-    maintaining implementation-specific policy configuration.
-    """
+    """A gate category and the implementation that produced its evidence."""
 
     gate_type: GateType = Field(description="Type of gate: validation, engine, security, or quality")
     gate_name: str = Field(description="Category name of the gate (e.g., 'evaluation', 'security', 'quality')")
@@ -108,7 +98,7 @@ class GateResult(BaseModel):
     )
     details: dict[str, Any] = Field(
         default_factory=dict,
-        description="Engine-specific payload (AnalysisResult, MCPCheckerResult, etc.)",
+        description="Details and evidence supplied by this gate.",
     )
     message: str | None = Field(
         default=None,
@@ -125,3 +115,53 @@ class GateResult(BaseModel):
         Returns policy_key if set, otherwise falls back to gate_name.
         """
         return self.policy_key or self.gate_name
+
+
+def gate_category(name: str) -> str:
+    if name in {"structure", "submission"}:
+        return "validation"
+    return {"security": "security", "evaluate": "evaluation"}.get(name, "quality")
+
+
+def step_gate(step: StepResult, policy: GatePolicy) -> GateResult:
+    """Map a workflow step to a gate. Completed evaluations use the full AEH report."""
+    category = gate_category(step.name)
+    completed = step.status == "completed"
+    details = {
+        **step.details,
+        "execution_status": step.status,
+        "evidence_complete": completed and step.details.get("evidence_complete", True),
+    }
+    if step.name in {"security", "quality"}:
+        score, details["scoring"] = score_scan_findings(
+            details.get("findings", []), evidence_complete=details["evidence_complete"]
+        )
+    elif step.name in {"skill-review", "submission-review"}:
+        score = details.get("overall_score")
+    else:
+        score = float(step.verdict == "pass") if completed else None
+    if score is None:
+        details["scoring_unavailable"] = True
+    mode = GateMode.BLOCK if step.blocking else GateMode.WARN
+    if step.name == "submission-review":
+        mode = policy.get_gate_policy("quality").mode
+    return GateResult(
+        gate_type=GateType.ENGINE if category == "evaluation" else GateType(category),
+        gate_name=category,
+        policy_key=TOOLS.get(step.name, step.name),
+        passed=completed and step.verdict in {"pass", "warn"},
+        score=0.0 if score is None else score,
+        mode=mode,
+        message=step.reason,
+        findings=[
+            Finding(
+                severity=Severity(str(f.get("severity", "info")).lower()),
+                message=str(f.get("message") or f.get("description") or f.get("title") or "Scanner finding"),
+                rule_id=str(f.get("rule_id") or f.get("id") or "scanner"),
+                location=str(f.get("file_path") or f.get("location") or ""),
+                details=f,
+            )
+            for f in step.details.get("findings", [])
+        ],
+        details=details,
+    )

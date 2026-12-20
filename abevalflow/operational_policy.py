@@ -138,6 +138,8 @@ SKIPPED_CHECKS = [
 def check_operational_policy(
     submission_dir: Path,
     limits: OperationalLimits | None = None,
+    *,
+    skill_dir: Path | None = None,
 ) -> CheckResult:
     """Run all operational policy checks on a submission.
 
@@ -187,13 +189,13 @@ def check_operational_policy(
             for msg in _check_error_handling(test_file):
                 all_issues.append(("high", msg))
 
-    root_skill = submission_dir / "SKILL.md"
+    root_skill = (skill_dir or submission_dir) / "SKILL.md"
     if root_skill.exists():
         for msg in _check_logging_suppression(root_skill):
             all_issues.append(("low", msg))
 
     skills_dir = submission_dir / "skills"
-    if skills_dir.exists():
+    if skill_dir is None and skills_dir.exists():
         for skill_file in skills_dir.glob("*.md"):
             for msg in _check_logging_suppression(skill_file):
                 all_issues.append(("low", msg))

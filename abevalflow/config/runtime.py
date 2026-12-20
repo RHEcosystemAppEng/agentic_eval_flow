@@ -5,13 +5,28 @@ from __future__ import annotations
 import os
 import re
 from collections.abc import Mapping
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
+from uuid import uuid4
 
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationError, field_validator
 
-from abevalflow.schemas import SubmissionMetadata
+from abevalflow.schemas import GatePolicy, GatePolicyItem, SubmissionMetadata
+
+SKILL_ID = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.-]*/[a-zA-Z0-9][a-zA-Z0-9_.-]*")
+
+
+def new_run_id() -> str:
+    return f"{datetime.now(UTC):%Y%m%dT%H%M%SZ}-{uuid4().hex[:8]}"
+
+
+CREDENTIAL_ALIASES = {
+    "llm_api_key": ("LLM_API_KEY",),
+    "agent_api_key": ("ANTHROPIC_API_KEY", "OPENAI_API_KEY"),
+    "judge_api_key": ("OPENAI_API_KEY",),
+}
 
 
 class ConfigurationError(ValueError):
@@ -35,8 +50,6 @@ class RuntimeConfig(BaseModel):
     submission_review: bool = False
     skill_review: bool = False
     continue_on_tier1_failure: bool = False
-    persist: tuple[str, ...] = ()
-    persistence_required: bool = True
     backend: Literal["kubernetes"] = "kubernetes"
     kubeconfig: Path | None = None
     kube_context: str | None = None
@@ -64,14 +77,18 @@ class RuntimeConfig(BaseModel):
     judge_base_url: str | None = None
     judge_api_key: SecretStr | None = Field(default=None, exclude=True)
     agent_api_key: SecretStr | None = Field(default=None, exclude=True)
-    database_tls_route_host: str | None = None
-    database_url: SecretStr | None = Field(default=None, exclude=True)
-    s3_endpoint: str | None = None
-    s3_bucket: str = "ab-eval-reports"
-    s3_access_key: SecretStr | None = Field(default=None, exclude=True)
-    s3_secret_key: SecretStr | None = Field(default=None, exclude=True)
-    s3_verify_tls: bool = True
     origins: dict[str, str] = Field(default_factory=dict)
+
+    @property
+    def gate_policy(self) -> GatePolicy:
+        """An unconfigured evaluation blocks on failure, while reviews are advisory."""
+        if self.metadata and self.metadata.gate_policy:
+            return self.metadata.gate_policy
+        return GatePolicy(gates={"evaluation": GatePolicyItem(mode="block")})
+
+    @property
+    def blocking_review(self) -> bool:
+        return self.gate_policy.get_gate_policy("quality").mode == "block"
 
     @field_validator("built_image_ref")
     @classmethod
@@ -117,11 +134,21 @@ def boolean(value: Any) -> bool:
     raise ConfigurationError(f"Expected a boolean, received {value!r}")
 
 
-def load_metadata(path: Path) -> SubmissionMetadata:
+def load_metadata(path: Path, mode: str | None = None) -> SubmissionMetadata:
     try:
         raw = yaml.safe_load((path / "metadata.yaml").read_text())
         if not isinstance(raw, dict):
             raise ValueError("metadata.yaml must be a mapping")
+        if mode is not None:
+            raw["aeh_mode"] = mode
+        # Keep eval.yaml-only submissions usable. A partially authored pair
+        # must fail validation instead of silently evaluating a single arm.
+        if "aeh_mode" not in raw and any(
+            (path / raw.get(f"aeh_{arm}_config", f"eval-{arm}.yaml")).is_file()
+            for arm in ("control", "treatment")
+            if isinstance(raw.get(f"aeh_{arm}_config", ""), str)
+        ):
+            raw["aeh_mode"] = "pairwise"
         return SubmissionMetadata.model_validate(raw)
     except ValidationError as exc:
         fields = ", ".join(".".join(map(str, error["loc"])) for error in exc.errors())
@@ -138,18 +165,6 @@ def parse_tiers(value: str) -> tuple[int, ...]:
     if not tiers or any(v not in (1, 2) for v in tiers):
         raise ConfigurationError("--tiers must be 1, 2, or 1,2")
     return tiers
-
-
-def parse_destinations(value: str) -> tuple[str, ...]:
-    destinations = tuple(dict.fromkeys(v.strip() for v in value.split(",") if v.strip()))
-    if "compass" in destinations:
-        raise ConfigurationError(
-            "Compass publication runs in the separate Konflux compass-publication scenario. "
-            "Select postgres,s3 or omit --persist for local reports."
-        )
-    if set(destinations) - {"postgres", "s3"}:
-        raise ConfigurationError("Persistence destinations: postgres,s3")
-    return destinations
 
 
 def resolve_config(options: Mapping[str, Any], environ: Mapping[str, str] | None = None) -> RuntimeConfig:
@@ -174,7 +189,7 @@ def resolve_config(options: Mapping[str, Any], environ: Mapping[str, str] | None
     if skill_id:
         if options.get("skill") is not None:
             raise ConfigurationError("Choose a skill path or --skill-id")
-        if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]*/[a-zA-Z0-9][a-zA-Z0-9_.-]*", skill_id):
+        if not SKILL_ID.fullmatch(skill_id):
             raise ConfigurationError("skill-id must be <pack>/<skill>")
         source = Path(source_option or ".").expanduser().resolve()
         pack, name = skill_id.split("/")
@@ -203,7 +218,9 @@ def resolve_config(options: Mapping[str, Any], environ: Mapping[str, str] | None
                 submission = candidate
     if submission and not submission.is_relative_to(source):
         raise ConfigurationError("Submission must be inside --source; select a common source root")
-    metadata = load_metadata(submission) if submission else None
+    metadata = load_metadata(submission, options.get("aeh_mode")) if submission else None
+    if metadata:
+        origins["aeh_mode"] = "flag" if options.get("aeh_mode") else "submission"
     path_plugin = skill.parent.parent.name if skill.parent.name == "skills" else None
     plugin_name = get("plugin_name", metadata.plugin_name if metadata else None)
     if plugin_name and path_plugin and plugin_name != path_plugin:
@@ -214,10 +231,7 @@ def resolve_config(options: Mapping[str, Any], environ: Mapping[str, str] | None
     tiers = parse_tiers(get("tiers", "1"))
     if 2 in tiers and submission is None:
         raise ConfigurationError("Tier 2 requires an AEH submission; supply --submission")
-    from datetime import UTC, datetime
-    from uuid import uuid4
-
-    run_id = get("run_id", f"{datetime.now(UTC):%Y%m%dT%H%M%SZ}-{uuid4().hex[:8]}")
+    run_id = get("run_id", new_run_id())
     output = Path(get("output", Path.cwd() / ".abeval" / "runs" / run_id)).expanduser().resolve()
     if output == source or output.is_relative_to(skill) or (submission and output.is_relative_to(submission)):
         raise ConfigurationError("Output must be outside the skill and submission directories")
@@ -230,7 +244,6 @@ def resolve_config(options: Mapping[str, Any], environ: Mapping[str, str] | None
     if metadata and metadata.gate_policy and not review_enabled and 2 in tiers:
         if metadata.gate_policy.get_gate_policy("quality").mode.value == "block":
             raise ConfigurationError("Blocking quality policy requires submission review")
-    destinations = parse_destinations(get("persist", ""))
     values: dict[str, Any] = {
         "skill": skill,
         "plugin_name": plugin_name,
@@ -241,14 +254,12 @@ def resolve_config(options: Mapping[str, Any], environ: Mapping[str, str] | None
         "output": output,
         "run_id": run_id,
         "submission_review": review_enabled,
-        "persist": destinations,
     }
     defaults = {
         "revision": ("unknown", "SUBMISSION_REVISION"),
         "built_image_ref": (None,),
         "skill_review": (False,),
         "continue_on_tier1_failure": (False,),
-        "persistence_required": (True,),
         "backend": ("kubernetes",),
         "kubeconfig": (None, "KUBECONFIG"),
         "kube_context": (None,),
@@ -271,22 +282,14 @@ def resolve_config(options: Mapping[str, Any], environ: Mapping[str, str] | None
         "insecure_ssl": (False, "AEH_INSECURE_SSL"),
         "llm_base_url": (None, "LLM_BASE_URL", "LLM_API_BASE"),
         "llm_model": (None, "LLM_MODEL"),
-        "llm_api_key": (None, "LLM_API_KEY"),
         "agent_base_url": (None, "ANTHROPIC_BASE_URL"),
-        "agent_api_key": (None, "ANTHROPIC_API_KEY", "OPENAI_API_KEY"),
         "judge_base_url": (None, "OPENAI_BASE_URL"),
-        "judge_api_key": (None, "OPENAI_API_KEY"),
-        "database_url": (None, "DATABASE_URL"),
-        "database_tls_route_host": (None, "DB_TLS_ROUTE_HOST"),
-        "s3_endpoint": (None, "MINIO_ENDPOINT"),
-        "s3_bucket": ("ab-eval-reports",),
-        "s3_access_key": (None, "MINIO_ACCESS_KEY", "AWS_ACCESS_KEY_ID"),
-        "s3_secret_key": (None, "MINIO_SECRET_KEY", "AWS_SECRET_ACCESS_KEY"),
-        "s3_verify_tls": (True,),
     }
+    for name, aliases in CREDENTIAL_ALIASES.items():
+        values[name] = get(name, None, *aliases)
     for name, (default, *aliases) in defaults.items():
         values[name] = get(name, default, *aliases)
-    for name in ("skill_review", "continue_on_tier1_failure", "persistence_required", "s3_verify_tls", "insecure_ssl"):
+    for name in ("skill_review", "continue_on_tier1_failure", "insecure_ssl"):
         values[name] = boolean(values[name])
     for name in ("kubeconfig", "score_script", "aeh_root"):
         if values[name]:
@@ -313,8 +316,6 @@ def resolve_config(options: Mapping[str, Any], environ: Mapping[str, str] | None
             namespace_file = Path("/var/run/secrets/kubernetes.io/serviceaccount/namespace")
             if namespace_file.is_file():
                 values["namespace"] = namespace_file.read_text().strip()
-    if origins["s3_verify_tls"] == "default" and env.get("MINIO_INSECURE_SSL"):
-        values["s3_verify_tls"] = not boolean(env["MINIO_INSECURE_SSL"])
     if 1 in tiers and values["scanner_runtime"] in {"podman", "docker"}:
         missing = [f"--{name}-image" for name in ("security", "quality") if not values[f"{name}_image"]]
         if missing:
@@ -326,29 +327,8 @@ def resolve_config(options: Mapping[str, Any], environ: Mapping[str, str] | None
 def refresh_credentials(config: RuntimeConfig, environ: Mapping[str, str] | None = None) -> RuntimeConfig:
     """Restore secrets without re-reading or changing the recorded evaluation inputs."""
     env = os.environ if environ is None else environ
-    aliases = {
-        "llm_api_key": ("LLM_API_KEY",),
-        "agent_api_key": ("ANTHROPIC_API_KEY", "OPENAI_API_KEY"),
-        "judge_api_key": ("OPENAI_API_KEY",),
-        "database_url": ("DATABASE_URL",),
-        "s3_access_key": ("MINIO_ACCESS_KEY", "AWS_ACCESS_KEY_ID"),
-        "s3_secret_key": ("MINIO_SECRET_KEY", "AWS_SECRET_ACCESS_KEY"),
-    }
     values = config.model_dump()
-    for field, names in aliases.items():
+    for field, names in CREDENTIAL_ALIASES.items():
         value = next((env[key] for key in (f"ABEVAL_{field.upper()}", *names) if env.get(key)), None)
         values[field] = value
-    publication_aliases = {
-        "database_tls_route_host": ("DB_TLS_ROUTE_HOST",),
-        "s3_endpoint": ("MINIO_ENDPOINT",),
-        "s3_bucket": (),
-        "s3_verify_tls": (),
-        "persistence_required": (),
-    }
-    for field, names in publication_aliases.items():
-        value = next((env[key] for key in (f"ABEVAL_{field.upper()}", *names) if env.get(key)), None)
-        if value is not None:
-            values[field] = boolean(value) if field in {"s3_verify_tls", "persistence_required"} else value
-    if env.get("MINIO_INSECURE_SSL") and not env.get("ABEVAL_S3_VERIFY_TLS"):
-        values["s3_verify_tls"] = not boolean(env["MINIO_INSECURE_SSL"])
     return RuntimeConfig.model_validate(values)

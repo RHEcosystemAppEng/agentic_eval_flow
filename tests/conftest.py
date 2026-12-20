@@ -18,7 +18,7 @@ def catalog(tmp_path):
 
 
 @pytest.fixture
-def pipeline_evidence(catalog, evidence_database_url):
+def pipeline_evidence(catalog):
     """A complete pairwise tool report plus Tier 1 findings and review dimensions."""
     import json
     from datetime import UTC, datetime
@@ -135,33 +135,4 @@ def pipeline_evidence(catalog, evidence_database_url):
         for name in result.requested_steps
     ]
     result.steps[0].details = {"source_digest": "sha256:source"}
-    return config, result, evidence_database_url
-
-
-@pytest.fixture
-def evidence_database_url(tmp_path):
-    """Use SQLite normally; optionally isolate each integration case in a real PostgreSQL schema."""
-    import os
-    import uuid
-
-    from sqlalchemy import create_engine, text
-    from sqlalchemy.engine import make_url
-
-    configured = os.environ.get("ABEVAL_TEST_DATABASE_URL")
-    if not configured:
-        yield f"sqlite:///{tmp_path / 'evidence.db'}"
-        return
-    schema = "evidence_test_" + uuid.uuid4().hex
-    engine = create_engine(configured)
-    with engine.begin() as connection:
-        connection.execute(text(f'CREATE SCHEMA "{schema}"'))
-    try:
-        yield (
-            make_url(configured)
-            .update_query_dict({"options": f"-csearch_path={schema}"})
-            .render_as_string(hide_password=False)
-        )
-    finally:
-        with engine.begin() as connection:
-            connection.execute(text(f'DROP SCHEMA "{schema}" CASCADE'))
-        engine.dispose()
+    return config, result

@@ -91,3 +91,12 @@ def test_managed_runtime_cache_changes_with_patch_contents(tmp_path, monkeypatch
     original = runtime_module.default_installation()
     backport.write_text("revised")
     assert runtime_module.default_installation() != original
+
+
+def test_runtime_check_suppresses_help_and_preserves_errors(tmp_path, capfd):
+    runtime = complete_runtime(tmp_path)
+    probe = "import sys; print('usage'); print('missing dependency', file=sys.stderr); sys.exit(1)"
+    assert runtime.run(["-c", probe, "--help"], environment=None, timeout=10) == 1
+    captured = capfd.readouterr()
+    assert captured.out == ""
+    assert captured.err.strip() == "missing dependency"

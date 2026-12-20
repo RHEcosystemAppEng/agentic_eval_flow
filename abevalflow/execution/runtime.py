@@ -1,4 +1,4 @@
-"""Install and invoke the pinned AEH distribution with its judge backport."""
+"""Install and invoke the pinned AEH distribution with its judge compatibility patch."""
 
 from __future__ import annotations
 
@@ -12,9 +12,9 @@ from hashlib import sha256
 from pathlib import Path
 
 AEH_REPOSITORY = "https://github.com/fullsend-ai/agent-eval-harness.git"
-AEH_VERSION = "1.57.1"
-AEH_REVISION = "8a15a8b687b5561903827805eaae8b438bde9954"
-AEH_PATCH = Path(__file__).with_name("aeh-v1.57.1-judge.patch")
+AEH_VERSION = "1.73.0"
+AEH_REVISION = "56c620bae0abe89a19833abb73ad053b8a5e5797"
+AEH_PATCH = Path(__file__).with_name("aeh-v1.73.0-judge.patch")
 HARBOR_VERSION = "0.25.0"
 
 
@@ -60,6 +60,17 @@ class AEHRuntime:
                 "ABEVAL_AEH_ROOT and ABEVAL_AEH_PYTHON. Missing: " + ", ".join(missing)
             )
 
+    def check(self) -> bool:
+        """Probe the interpreter that actually runs AEH and its scripts."""
+        commands = (
+            ["-c", "import harbor, agent_eval"],
+            ["-m", "agent_eval.harbor.run", "--help"],
+            [str(self.task_generator), "--help"],
+            [str(self.script("score.py")), "--help"],
+            [str(self.script("report.py")), "--help"],
+        )
+        return all(self.run(command, environment=None, timeout=60) == 0 for command in commands)
+
     def run(
         self, arguments: list[str], *, environment: dict[str, str] | None, timeout: int, cwd: Path | None = None
     ) -> int:
@@ -72,7 +83,7 @@ class AEHRuntime:
             cwd=cwd or self.root,
             env=environment,
             timeout=timeout,
-            stdout=sys.stderr,
+            stdout=subprocess.DEVNULL if "--help" in arguments else sys.stderr,
         )
 
 

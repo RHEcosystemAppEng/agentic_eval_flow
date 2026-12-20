@@ -1,4 +1,4 @@
-"""Results aeh services."""
+"""Normalize AEH evidence for the marketplace report and scorecard."""
 
 import json
 import logging
@@ -11,12 +11,11 @@ import yaml
 
 from abevalflow.aeh_scoring import (
     DEFAULT_AEH_THRESHOLD,
-    _is_llm_or_numeric_judge,
     _judge_errored,
     judge_skipped_by_condition,
-    load_judge_score_ranges,
-    load_weighted_reward,
-    pairwise_outcome,
+    load_scoring_config,
+    native_case_reward,
+    pairwise_decision,
 )
 from abevalflow.aeh_scoring import (
     case_reward_from_judges as _case_reward,
@@ -100,17 +99,6 @@ def _load_execution_metadata(run_dir: Path) -> dict[str, Any]:
         return {}
 
 
-def _load_summary(run_dir: Path) -> dict[str, Any]:
-    summary_path = run_dir / "summary.yaml"
-    if not summary_path.exists():
-        return {}
-    try:
-        data = yaml.safe_load(summary_path.read_text())
-    except yaml.YAMLError:
-        return {}
-    return data if isinstance(data, dict) else {}
-
-
 def _compact_judge(result: Any) -> dict[str, Any] | Any:
     """Keep score values, components and errors; leave bulky narrative output in the source report."""
     if not isinstance(result, dict):
@@ -118,8 +106,8 @@ def _compact_judge(result: Any) -> dict[str, Any] | Any:
     compact: dict[str, Any] = {}
     if "value" in result:
         compact["value"] = result["value"]
-    if result.get("error"):
-        compact["error"] = str(result["error"])
+    if error := result.get("error") or result.get("error_type"):
+        compact["error"] = str(error)
     if judge_skipped_by_condition(result):
         compact["rationale"] = result["rationale"]
     if result.get("judge_type"):
@@ -142,47 +130,6 @@ def _compact_per_case(per_case: Any) -> dict[str, Any]:
     return out
 
 
-def _is_likert_int(value: Any) -> bool:
-    """True for a 1–5 integer rubric score (not bool, not unit-scale 1.0)."""
-    return isinstance(value, int) and not isinstance(value, bool) and 1 <= value <= 5
-
-
-def _mean_reward_from_per_case(
-    per_case: Any,
-    score_ranges: dict[str, tuple[float, float]] | None = None,
-    judge_weights: dict[str, float] | None = None,
-    gate: bool = False,
-) -> float | None:
-    if not isinstance(per_case, dict) or not per_case:
-        return None
-    rewards = [_case_reward(case_data, score_ranges, judge_weights, gate) for case_data in per_case.values()]
-    scored = [r for r in rewards if r is not None]
-    if not scored or (judge_weights and len(scored) != len(rewards)):
-        return None
-    return sum(scored) / len(scored)
-
-
-def _scoring_unavailable_from_errors(per_case: Any) -> bool:
-    """True when LLM/numeric judges errored and no case has a quality reward."""
-    if not isinstance(per_case, dict) or not per_case:
-        return False
-    has_scoring_error = False
-    for case_data in per_case.values():
-        if not isinstance(case_data, dict):
-            continue
-        for rec in case_data.values():
-            if _judge_errored(rec) and (
-                _is_llm_or_numeric_judge(rec) or (isinstance(rec, dict) and rec.get("judge_type") == "llm")
-            ):
-                has_scoring_error = True
-                break
-        if has_scoring_error:
-            break
-    if not has_scoring_error:
-        return False
-    return all(_case_reward(case_data) is None for case_data in per_case.values())
-
-
 def _parse_optional_float(value: Any) -> float | None:
     if value is None:
         return None
@@ -192,53 +139,28 @@ def _parse_optional_float(value: Any) -> float | None:
         return None
 
 
-def _extract_mean_reward(
-    run_dir: Path,
-    score_ranges: dict[str, tuple[float, float]] | None = None,
-    judge_weights: dict[str, float] | None = None,
-    gate: bool = False,
-) -> float | None:
-    """Extract mean_reward from run_result.json, summary.yaml, or per-case judges.
-
-    Missing or all-errored scoring judges yield None — never a silent 0.0 quality
-    score. When weights are configured, the declared formula is recomputed from
-    its named per-case judge results and is unavailable if that breakdown is
-    missing or incomplete. Older unweighted submissions can use a declared
-    aggregate reward when available.
-
-    ``score_ranges`` (see :func:`abevalflow.aeh_scoring.load_judge_score_ranges`)
-    disambiguates bare numeric judge values when recomputing from per-case data.
-    """
-    summary = _load_summary(run_dir)
-    per_case = summary.get("per_case")
-    from_cases = _mean_reward_from_per_case(per_case, score_ranges=score_ranges, judge_weights=judge_weights, gate=gate)
-
-    # When the submission declares reward weights, recompute from those named
-    # per-case judges. Do not let an upstream aggregate silently use a different
-    # formula, and do not accept a score that cannot be drilled into by case.
-    if judge_weights:
-        return from_cases
-
-    declared = _parse_optional_float(summary.get("mean_reward"))
-    run_declared: float | None = None
-    run_result_path = run_dir / "run_result.json"
-    if run_result_path.exists():
-        try:
-            run_result = json.loads(run_result_path.read_text())
-            if isinstance(run_result, dict):
-                run_declared = _parse_optional_float(run_result.get("mean_reward"))
-        except (json.JSONDecodeError, OSError):
-            pass
-
-    if _scoring_unavailable_from_errors(per_case):
+def _mean_reward(run_dir: Path, summary: dict, trials: list[dict], require_complete: bool) -> float | None:
+    """Live and weighted scores require complete applicable evidence for every case."""
+    scores = [trial["reward"] for trial in trials if trial["reward"] is not None]
+    if require_complete:
+        return statistics.mean(scores) if scores and len(scores) == len(trials) else None
+    if not scores and any(
+        _judge_errored(rec) and rec.get("judge_type") not in ("check", "builtin")
+        for trial in trials
+        for rec in (trial["judges"] or {}).values()
+    ):
         return None
-    if from_cases is not None and declared is None and run_declared is None:
-        return from_cases
+    declared = _parse_optional_float(summary.get("mean_reward"))
+    if declared is None:
+        try:
+            run = json.loads((run_dir / "run_result.json").read_text())
+            if isinstance(run, dict):
+                declared = _parse_optional_float(run.get("mean_reward"))
+        except (OSError, ValueError):
+            pass
     if declared is not None:
         return declared
-    if run_declared is not None:
-        return run_declared
-    return from_cases
+    return statistics.mean(scores) if scores else None
 
 
 def _trials_from_per_case(
@@ -246,6 +168,7 @@ def _trials_from_per_case(
     score_ranges: dict[str, tuple[float, float]] | None = None,
     judge_weights: dict[str, float] | None = None,
     gate: bool = False,
+    native: dict | None = None,
 ) -> list[dict[str, Any]]:
     """Map AEH per_case dict → TrialResult-shaped list for report.json."""
     if not isinstance(per_case, dict):
@@ -258,51 +181,24 @@ def _trials_from_per_case(
         trials.append(
             {
                 "trial_name": str(case_id),
-                "reward": _case_reward(case_data, score_ranges, judge_weights, gate),
+                "reward": (
+                    native_case_reward(case_data, native.get(case_id), judge_weights or {})
+                    if native is not None
+                    else _case_reward(case_data, score_ranges, judge_weights, gate)
+                ),
                 "judges": judges,
             }
         )
     return trials
 
 
-def _empty_control_summary() -> dict[str, Any]:
-    """Placeholder control block for single-sided runs — not a fake A/B control."""
-    return {
-        "n_trials": 0,
-        "n_passed": 0,
-        "n_failed": 0,
-        "n_errors": 0,
-        "pass_rate": 0.0,
-        "mean_reward": None,
-        "median_reward": None,
-        "std_reward": None,
-    }
-
-
 def _grounded_variant_stats(trials: list[dict[str, Any]]) -> dict[str, Any]:
-    """Compute one variant's pass/fail stats from its own trials' grounded rewards.
-
-    "Passed" here always means "this trial's own judges scored it > 0.0" --
-    never a pairwise win/loss outcome against the other arm. Pairwise
-    win-rate is a separate signal, reported only under ``report["pairwise"]``;
-    conflating the two in this same-named field is exactly what made a past
-    report.json self-contradicting (treatment showed ``pass_rate: 0.0`` here
-    while ``mean_reward: 1.0`` sat two keys below it, because this field was
-    being set from pairwise wins instead of from grounded reward).
-    """
-    n_passed = 0
-    n_errors = 0
-    case_rewards: list[float] = []
-    for trial in trials:
-        reward = trial.get("reward")
-        if reward is None:
-            n_errors += 1
-        else:
-            case_rewards.append(float(reward))
-            if reward > 0.0:
-                n_passed += 1
+    """Compute each arm's pass rate from its own scored cases, independently of pairwise wins."""
+    case_rewards = [trial["reward"] for trial in trials if trial["reward"] is not None]
     n_total = len(trials)
-    n_failed = n_total - n_passed - n_errors
+    n_passed = sum(reward > 0 for reward in case_rewards)
+    n_errors = n_total - len(case_rewards)
+    n_failed = len(case_rewards) - n_passed
     return {
         "n_trials": n_total,
         "n_passed": n_passed,
@@ -312,6 +208,31 @@ def _grounded_variant_stats(trials: list[dict[str, Any]]) -> dict[str, Any]:
         "median_reward": statistics.median(case_rewards) if case_rewards else None,
         "std_reward": statistics.stdev(case_rewards) if len(case_rewards) > 1 else None,
     }
+
+
+def read_arm(directory: Path, config: Path | None, summary: dict) -> tuple[dict, list[dict], dict]:
+    """Compute case rewards once for the report, pass rates, uplift and gate."""
+    ranges, weights, gate = load_scoring_config(config)
+    cases = summary.get("per_case") or {}
+    native = summary.get("case_rewards")
+    trials = _trials_from_per_case(cases, ranges, weights, gate, native)
+    reward = _mean_reward(directory, summary, trials, native is not None or bool(weights))
+    method = "weighted_configured_judges_v2" if weights else "numeric_mean_with_boolean_gates_v1"
+    arm = {
+        "run_id": summary.get("run_id", directory.name),
+        "mean_reward": reward,
+        "scoring": {
+            "score_ranges": ranges,
+            "judge_weights": weights,
+            "gate": gate,
+            "case_reward_method": "aeh_verifier" if native is not None else method,
+        },
+        "judges": summary.get("judges") or {},
+        "per_case": _compact_per_case(cases),
+        "run_metrics": summary.get("run_metrics"),
+        "execution": _load_execution_metadata(directory),
+    }
+    return arm, trials, {**_grounded_variant_stats(trials), "mean_reward": reward}
 
 
 def aggregate_single_run(
@@ -336,7 +257,7 @@ def aggregate_single_run(
         config_path: Path to this run's eval.yaml, used to read each judge's
             declared ``score_range`` so a bare numeric value like ``1`` is
             normalized unambiguously instead of guessed (see
-            ``abevalflow.aeh_scoring.load_judge_score_ranges``)
+            ``abevalflow.aeh_scoring.load_scoring_config``)
 
     Returns:
         Dict in Agentic Eval Flow report format with full judge metadata
@@ -347,37 +268,17 @@ def aggregate_single_run(
         raise FileNotFoundError(f"summary.yaml not found in {run_dir}")
 
     summary = yaml.safe_load(summary_path.read_text()) or {}
-    score_ranges = load_judge_score_ranges(config_path)
-    judge_weights, gate = load_weighted_reward(config_path)
-    mean_reward = _extract_mean_reward(run_dir, score_ranges=score_ranges, judge_weights=judge_weights, gate=gate)
-
-    judges_full = summary.get("judges", {}) or {}
-    per_case_full = summary.get("per_case", {}) or {}
-    per_case_compact = _compact_per_case(per_case_full)
-    run_metrics = summary.get("run_metrics")
-    trials = _trials_from_per_case(per_case_full, score_ranges=score_ranges, judge_weights=judge_weights, gate=gate)
-
-    total_cases = len(per_case_full) if isinstance(per_case_full, dict) else 0
-    stats = _grounded_variant_stats(trials)
-    n_passed = stats["n_passed"]
+    arm, trials, stats = read_arm(run_dir, config_path, summary)
+    mean_reward = arm["mean_reward"]
     warnings: list[str] = []
-
-    judge_error_count = 0
-    if isinstance(per_case_full, dict):
-        for case_data in per_case_full.values():
-            if not isinstance(case_data, dict):
-                continue
-            for rec in case_data.values():
-                if _judge_errored(rec):
-                    judge_error_count += 1
+    judge_error_count = sum(_judge_errored(rec) for trial in trials for rec in (trial["judges"] or {}).values())
     if judge_error_count:
         warnings.append(f"{judge_error_count} judge error(s) excluded from mean_reward (not scored as 0.0 quality)")
     if mean_reward is None and judge_error_count:
         warnings.append("mean_reward unavailable because scoring judges errored")
 
-    pass_rate = stats["pass_rate"]
     recommendation = "pass" if (mean_reward is not None and mean_reward >= threshold) else "fail"
-    resolved_name = submission_name or (run_dir.parent.name if run_dir.parent != run_dir else run_dir.name)
+    resolved_name = submission_name or run_dir.parent.name
 
     return {
         "submission_name": resolved_name,
@@ -386,18 +287,9 @@ def aggregate_single_run(
             "pipeline_run_id": summary.get("run_id", run_dir.name),
         },
         "summary": {
-            "treatment": {
-                "n_trials": total_cases,
-                "n_passed": stats["n_passed"],
-                "n_failed": stats["n_failed"],
-                "n_errors": stats["n_errors"],
-                "pass_rate": pass_rate,
-                "mean_reward": mean_reward,
-                "median_reward": stats["median_reward"],
-                "std_reward": stats["std_reward"],
-            },
-            "control": _empty_control_summary(),
-            "uplift": pass_rate,
+            "treatment": stats,
+            "control": {**_grounded_variant_stats([]), "mean_reward": None},
+            "uplift": None,
             "mean_reward_gap": None,
             "recommendation": recommendation,
         },
@@ -407,23 +299,10 @@ def aggregate_single_run(
         },
         "eval_engine": eval_engine,
         "mode": "single",
-        "run_id": summary.get("run_id", run_dir.name),
-        "mean_reward": mean_reward,
-        "pass_rate": pass_rate,
-        "total_cases": total_cases,
-        "passed_cases": n_passed,
-        "scoring": {
-            "score_ranges": score_ranges,
-            "judge_weights": judge_weights,
-            "gate": gate,
-            "case_reward_method": (
-                "weighted_configured_judges_v2" if judge_weights else "numeric_mean_with_boolean_gates_v1"
-            ),
-        },
-        "judges": judges_full,
-        "per_case": per_case_compact,
-        "run_metrics": run_metrics,
-        "execution": _load_execution_metadata(run_dir),
+        **arm,
+        "pass_rate": stats["pass_rate"],
+        "total_cases": len(trials),
+        "passed_cases": stats["n_passed"],
         "aeh_warnings": warnings,
         "recommendation": recommendation,
     }
@@ -439,6 +318,7 @@ def aggregate_pairwise_run(
     eval_engine: str = "aeh",
     treatment_config_path: Path | None = None,
     control_config_path: Path | None = None,
+    expected_cases: set[str] | None = None,
 ) -> dict[str, Any]:
     """Read pairwise AEH run directories and produce report dict.
 
@@ -453,7 +333,7 @@ def aggregate_pairwise_run(
         threshold: Pass/fail win-rate threshold (matches GatePolicy / engine)
         treatment_config_path: Path to eval-treatment.yaml, used to read each
             judge's declared ``score_range`` for unambiguous reward
-            normalization (see ``abevalflow.aeh_scoring.load_judge_score_ranges``)
+            normalization (see ``abevalflow.aeh_scoring.load_scoring_config``)
         control_config_path: Path to eval-control.yaml, same purpose as above
 
     Returns:
@@ -465,92 +345,29 @@ def aggregate_pairwise_run(
     if not treatment_summary_path.exists():
         raise FileNotFoundError(f"summary.yaml not found in {treatment_dir}")
 
-    treatment_summary = yaml.safe_load(treatment_summary_path.read_text())
+    treatment_summary = yaml.safe_load(treatment_summary_path.read_text()) or {}
 
-    treatment_ranges = load_judge_score_ranges(treatment_config_path)
-    control_ranges = load_judge_score_ranges(control_config_path)
-    treatment_weights, treatment_gate = load_weighted_reward(treatment_config_path)
-    control_weights, control_gate = load_weighted_reward(control_config_path)
-    treatment_mean_reward = _extract_mean_reward(
-        treatment_dir, score_ranges=treatment_ranges, judge_weights=treatment_weights, gate=treatment_gate
-    )
-
-    control_summary = {}
-    control_mean_reward = None
-    if control_summary_path.exists():
-        control_summary = yaml.safe_load(control_summary_path.read_text())
-        control_mean_reward = _extract_mean_reward(
-            control_dir, score_ranges=control_ranges, judge_weights=control_weights, gate=control_gate
-        )
+    control_summary = yaml.safe_load(control_summary_path.read_text()) if control_summary_path.exists() else {}
+    treatment, treatment_trials, treatment_stats = read_arm(treatment_dir, treatment_config_path, treatment_summary)
+    control, control_trials, control_stats = read_arm(control_dir, control_config_path, control_summary or {})
+    treatment_mean_reward = treatment["mean_reward"]
+    control_mean_reward = control["mean_reward"]
 
     pairwise = treatment_summary.get("pairwise", {})
-    outcome = pairwise_outcome(
-        pairwise.get("wins_a", 0),
-        pairwise.get("wins_b", 0),
-        pairwise.get("ties", 0),
-        pairwise.get("errors", 0),
-        threshold=threshold,
-    )
-    wins_a = outcome["wins_a"]
-    wins_b = outcome["wins_b"]
-    ties = outcome["ties"]
-    errors = outcome["errors"]
-    total = outcome["total"]
-    win_rate = outcome["win_rate"]
-    pairwise_recommendation = outcome["recommendation"]
-    recommendation = pairwise_recommendation
-    recommendation_reason = f"Treatment pairwise win rate {win_rate:.3f} (threshold {threshold:.3f})."
-    reward_passed = None
-    if minimum_reward is not None:
-        reward_passed = treatment_mean_reward is not None and treatment_mean_reward >= minimum_reward
-        if treatment_mean_reward is None:
-            recommendation = "fail"
-            recommendation_reason = (
-                "Treatment reward is unavailable; the absolute quality threshold cannot be assessed."
-            )
-        elif not reward_passed:
-            recommendation = "fail"
-            recommendation_reason = (
-                f"Treatment reward {treatment_mean_reward:.3f} is below the absolute threshold {minimum_reward:.3f}."
-            )
-        elif pairwise_recommendation != "pass":
-            recommendation = "fail"
-            recommendation_reason = (
-                f"Treatment reward {treatment_mean_reward:.3f} meets the absolute threshold, "
-                f"but pairwise win rate {win_rate:.3f} is below {threshold:.3f}."
-            )
-        else:
-            recommendation_reason = (
-                f"Treatment reward {treatment_mean_reward:.3f} meets {minimum_reward:.3f}; "
-                f"pairwise win rate {win_rate:.3f} meets {threshold:.3f}."
-            )
-    cases_compared = pairwise.get("cases_compared", total)
+    outcome = pairwise_decision(pairwise, threshold, treatment_mean_reward, minimum_reward)
+    cases_compared = pairwise.get("cases_compared", outcome["total"])
+    recommendation = outcome["recommendation"]
 
-    treatment_judges = treatment_summary.get("judges", {})
-    treatment_per_case = treatment_summary.get("per_case", {})
-    control_judges = control_summary.get("judges", {})
-    control_per_case = control_summary.get("per_case", {})
-    treatment_per_case_compact = _compact_per_case(treatment_per_case)
-    control_per_case_compact = _compact_per_case(control_per_case)
-
-    resolved_name = submission_name or (
-        treatment_dir.parent.name if treatment_dir.parent != treatment_dir else treatment_dir.name
-    )
+    resolved_name = submission_name or treatment_dir.parent.name
+    paired = bool(treatment_trials) and not (control_stats["n_errors"] or treatment_stats["n_errors"])
+    paired = paired and treatment["per_case"].keys() == control["per_case"].keys()
+    if expected_cases is not None:
+        paired = paired and treatment["per_case"].keys() == expected_cases
     mean_reward_gap = (
         treatment_mean_reward - control_mean_reward
         if treatment_mean_reward is not None and control_mean_reward is not None
         else None
     )
-    treatment_trials = _trials_from_per_case(
-        treatment_per_case, score_ranges=treatment_ranges, judge_weights=treatment_weights, gate=treatment_gate
-    )
-    control_trials = _trials_from_per_case(
-        control_per_case, score_ranges=control_ranges, judge_weights=control_weights, gate=control_gate
-    )
-
-    treatment_stats = _grounded_variant_stats(treatment_trials)
-    control_stats = _grounded_variant_stats(control_trials)
-
     return {
         "submission_name": resolved_name,
         "provenance": {
@@ -558,18 +375,12 @@ def aggregate_pairwise_run(
             "pipeline_run_id": treatment_summary.get("run_id", treatment_dir.name),
         },
         "summary": {
-            "treatment": {
-                **treatment_stats,
-                "mean_reward": treatment_mean_reward,
-            },
-            "control": {
-                **control_stats,
-                "mean_reward": control_mean_reward,
-            },
-            "uplift": treatment_stats["pass_rate"] - control_stats["pass_rate"],
+            "treatment": treatment_stats,
+            "control": control_stats,
+            "uplift": treatment_stats["pass_rate"] - control_stats["pass_rate"] if paired else None,
             "mean_reward_gap": mean_reward_gap,
             "recommendation": recommendation,
-            "recommendation_reason": recommendation_reason,
+            "recommendation_reason": outcome["reason"],
         },
         "trials": {
             "treatment": treatment_trials,
@@ -577,106 +388,26 @@ def aggregate_pairwise_run(
         },
         "eval_engine": eval_engine,
         "mode": "pairwise",
-        "treatment": {
-            "run_id": treatment_summary.get("run_id", treatment_dir.name),
-            "mean_reward": treatment_mean_reward,
-            "scoring": {
-                "score_ranges": treatment_ranges,
-                "judge_weights": treatment_weights,
-                "gate": treatment_gate,
-                "case_reward_method": (
-                    "weighted_configured_judges_v2" if treatment_weights else "numeric_mean_with_boolean_gates_v1"
-                ),
-            },
-            "judges": treatment_judges,
-            "per_case": treatment_per_case_compact,
-            "run_metrics": treatment_summary.get("run_metrics"),
-            "execution": _load_execution_metadata(treatment_dir),
-        },
-        "control": {
-            "run_id": control_summary.get("run_id", control_dir.name),
-            "mean_reward": control_mean_reward,
-            "scoring": {
-                "score_ranges": control_ranges,
-                "judge_weights": control_weights,
-                "gate": control_gate,
-                "case_reward_method": (
-                    "weighted_configured_judges_v2" if control_weights else "numeric_mean_with_boolean_gates_v1"
-                ),
-            },
-            "judges": control_judges,
-            "per_case": control_per_case_compact,
-            "run_metrics": control_summary.get("run_metrics"),
-            "execution": _load_execution_metadata(control_dir),
-        },
+        "treatment": treatment,
+        "control": control,
         "pairwise": {
             "run_a": pairwise.get("run_a", treatment_dir.name),
             "run_b": pairwise.get("run_b", control_dir.name),
             "cases_compared": cases_compared,
-            "wins_a": wins_a,
-            "wins_b": wins_b,
-            "ties": ties,
-            "errors": errors,
-            "win_rate": win_rate,
+            "wins_a": outcome["wins_a"],
+            "wins_b": outcome["wins_b"],
+            "ties": outcome["ties"],
+            "errors": outcome["errors"],
+            "win_rate": outcome["win_rate"],
             "per_case": pairwise.get("per_case", []),
             "stability": pairwise.get("stability"),
         },
         "mean_reward": treatment_mean_reward,
         "minimum_reward_threshold": minimum_reward,
-        "pairwise_recommendation": pairwise_recommendation,
-        "absolute_reward_passed": reward_passed,
-        "judges": treatment_judges,
-        "per_case": treatment_per_case_compact,
+        "pairwise_recommendation": outcome["pairwise_recommendation"],
+        "absolute_reward_passed": outcome["absolute_reward_passed"],
+        "judges": treatment["judges"],
+        "per_case": treatment["per_case"],
         "aeh_warnings": (["pairwise section missing from treatment summary.yaml"] if not pairwise else []),
         "recommendation": recommendation,
     }
-
-
-def aggregate_aeh_results(
-    run_dir: Path,
-    mode: str = "single",
-    control_dir: Path | None = None,
-    *,
-    submission_name: str | None = None,
-    threshold: float = DEFAULT_AEH_THRESHOLD,
-    minimum_reward: float | None = None,
-    eval_engine: str = "aeh",
-    config_path: Path | None = None,
-    treatment_config_path: Path | None = None,
-    control_config_path: Path | None = None,
-) -> dict[str, Any]:
-    """Aggregate AEH results into Agentic Eval Flow report format.
-
-    Args:
-        run_dir: Path to the AEH run output directory (treatment in pairwise mode)
-        mode: Either "single" or "pairwise"
-        control_dir: Path to control directory (required for pairwise mode)
-        submission_name: Override for report submission_name
-        threshold: Pass/fail threshold aligned with AEHEngine / GatePolicy default
-        config_path: Path to eval.yaml (single mode only), for judge score_range lookup
-        treatment_config_path: Path to eval-treatment.yaml (pairwise mode only)
-        control_config_path: Path to eval-control.yaml (pairwise mode only)
-
-    Returns:
-        Dict in Agentic Eval Flow report format
-    """
-    if mode == "pairwise":
-        if control_dir is None:
-            raise ValueError("control_dir is required for pairwise mode")
-        return aggregate_pairwise_run(
-            run_dir,
-            control_dir,
-            submission_name=submission_name,
-            threshold=threshold,
-            minimum_reward=minimum_reward,
-            eval_engine=eval_engine,
-            treatment_config_path=treatment_config_path,
-            control_config_path=control_config_path,
-        )
-    return aggregate_single_run(
-        run_dir,
-        submission_name=submission_name,
-        threshold=threshold,
-        eval_engine=eval_engine,
-        config_path=config_path,
-    )

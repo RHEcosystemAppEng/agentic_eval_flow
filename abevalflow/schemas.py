@@ -13,6 +13,8 @@ from enum import StrEnum
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from abevalflow.gates.base import GateMode
+
 CURRENT_SCHEMA_VERSION = "1.0"
 
 _SCHEMA_VERSION_RE = re.compile(r"\d+\.\d+")
@@ -23,9 +25,6 @@ class EvalEngine(StrEnum):
     AEH = "aeh"
 
 
-EVAL_ENGINE_CLI_CHOICES = tuple(e.value for e in EvalEngine)
-
-
 class SecurityScanMode(StrEnum):
     DISABLED = "disabled"
     WARN = "warn"
@@ -33,26 +32,10 @@ class SecurityScanMode(StrEnum):
 
 
 class AehMode(StrEnum):
-    """AEH evaluation mode. Mirrors submission validation --aeh-mode choices.
-
-    'single' evaluates the skilled agent alone against eval.yaml's own
-    threshold (the catalog-wide default — see .tekton/*.yaml AEH_MODE
-    param). 'pairwise' additionally runs a vanilla-vs-skilled control/
-    treatment A/B comparison via eval-control.yaml / eval-treatment.yaml
-    (aeh_control_config / aeh_treatment_config below) and reports win-rate
-    uplift. Declaring this HERE, per-submission, lets one skill opt into
-    pairwise without flipping the pipeline-wide default for every other
-    skill's leg of the same Matrix fan-out — see aeh-skill-eval.yaml's
-    validate step, which prefers this value over the pipeline's own
-    aeh-mode param when set.
-    """
+    """Single scores the skilled agent. Pairwise also runs a control and measures uplift."""
 
     SINGLE = "single"
     PAIRWISE = "pairwise"
-
-
-# Import GateMode from canonical location to avoid duplication
-from abevalflow.gates.base import GateMode  # noqa: E402
 
 
 class CombinationMode(StrEnum):
@@ -61,25 +44,6 @@ class CombinationMode(StrEnum):
     ALL_PASS = "all_pass"
     ANY_PASS = "any_pass"
     WEIGHTED = "weighted"
-
-
-class PushFactsConfig(BaseModel):
-    """Read legacy Compass publication settings from older submissions and reports."""
-
-    endpoint: str = Field(
-        description="Compass Facts API URL",
-    )
-    entity_ref: str = Field(
-        description="Compass entity reference (e.g. component:default/abevalflow)",
-    )
-    fact_ref_prefix: str = Field(
-        default="catalog:default/abevalflow_",
-        description="Prefix for fact references. Gate name is appended",
-    )
-    bearer_token: str | None = Field(
-        default=None,
-        description="Legacy credential field. The evaluator does not use it.",
-    )
 
 
 class GatePolicyItem(BaseModel):
@@ -107,10 +71,6 @@ class GatePolicyItem(BaseModel):
         ge=0.0,
         description="Weight for weighted combination mode",
     )
-    push_fact: bool = Field(
-        default=False,
-        description="Legacy publication flag retained for older submissions",
-    )
 
 
 class GatePolicy(BaseModel):
@@ -121,8 +81,7 @@ class GatePolicy(BaseModel):
 
     Gate naming:
         Gates are configured by category: evaluation, security, quality.
-        The specific implementation (harbor, cisco, llm-review) is determined
-        automatically based on the eval-engine and available scanners.
+        The workflow records the implementation separately in each gate.
 
     Example in metadata.yaml:
 
@@ -130,7 +89,7 @@ class GatePolicy(BaseModel):
           default_mode: warn
           combination: all_pass
           gates:
-            evaluation:   # category name (auto-selects engine based on eval-engine param)
+            evaluation:   # AEH gate
               mode: block
               threshold: 0.0
             security:     # category name (uses cisco scanner)
@@ -147,10 +106,6 @@ class GatePolicy(BaseModel):
     combination: CombinationMode = Field(
         default=CombinationMode.ALL_PASS,
         description="How to combine gate results into final recommendation",
-    )
-    push_facts: PushFactsConfig | None = Field(
-        default=None,
-        description="Legacy Compass settings retained for older submissions and reports.",
     )
     gates: dict[str, GatePolicyItem] = Field(
         default_factory=dict,
@@ -292,19 +247,11 @@ class CertificationPolicy(BaseModel):
         return level_policy.checks
 
     def get_threshold(self, check_id: str) -> float | None:
-        """Get threshold override for a check, or None to use default.
-
-        Searches all level policies for threshold overrides.
-        Uses last-wins semantics to match _collect_threshold_overrides behavior:
-        if the same check_id is specified in multiple levels, the later level
-        (certified > trusted > foundational) takes precedence.
-        """
-        result: float | None = None
-        for level_policy in [self.foundational, self.trusted, self.certified]:
-            if level_policy is not None and level_policy.thresholds is not None:
-                if check_id in level_policy.thresholds:
-                    result = level_policy.thresholds[check_id]
-        return result
+        """Higher certification levels take precedence for duplicate overrides."""
+        for level in (self.certified, self.trusted, self.foundational):
+            if level and level.thresholds and check_id in level.thresholds:
+                return level.thresholds[check_id]
+        return None
 
     def get_operational_limits(self) -> OperationalLimits:
         """Get operational limits for the operational policy compliance check."""
@@ -367,7 +314,7 @@ class SubmissionMetadata(BaseModel):
     description: str | None = Field(default=None, description="Brief description of the submission")
     persona: str | None = Field(
         default=None,
-        description="Target persona (e.g. rh-sre, rh-developer). Used as category in Harbor.",
+        description="Catalog persona (e.g. rh-sre, rh-developer).",
     )
     version: str = Field(default="0.1.0", min_length=1, description="Version string")
     author: str | None = Field(default=None, description="Author or team name")
@@ -375,12 +322,10 @@ class SubmissionMetadata(BaseModel):
 
     experiment: ExperimentConfig = Field(
         default_factory=ExperimentConfig,
-        description=(
-            "A/B experiment configuration. Omit entirely to use the default skill experiment with N=20 trials."
-        ),
+        description=("Legacy experiment metadata. AEH controls execution."),
     )
 
-    # Harbor timeout and resource configuration (all optional with defaults)
+    # Resource declarations for operational policy. AEH config controls the trial.
     agent_timeout_sec: float = Field(default=600.0, gt=0, description="Agent solving timeout")
     cpus: int = Field(default=1, gt=0, description="CPU cores for trial container")
     memory_mb: int = Field(default=2048, gt=0, description="Memory in MB for trial container")
@@ -391,7 +336,7 @@ class SubmissionMetadata(BaseModel):
         default=AehMode.SINGLE,
         description=(
             "AEH mode: single or pairwise control/treatment comparison. "
-            "The submission setting takes precedence over deployment defaults. "
+            "An explicit CLI mode overrides the submission setting. "
             "Pairwise mode requires "
             "aeh_control_config / aeh_treatment_config files alongside this "
             "metadata.yaml when set to 'pairwise'."
@@ -413,6 +358,13 @@ class SubmissionMetadata(BaseModel):
             "submission dir), used only when aeh_mode is 'pairwise'."
         ),
     )
+
+    @property
+    def evaluation_files(self) -> tuple[str, ...]:
+        """In execution order, with the scored treatment last."""
+        if self.aeh_mode == AehMode.PAIRWISE:
+            return self.aeh_control_config, self.aeh_treatment_config
+        return ("eval.yaml",)
 
     security_scan: SecurityScanMode = Field(
         default=SecurityScanMode.WARN,

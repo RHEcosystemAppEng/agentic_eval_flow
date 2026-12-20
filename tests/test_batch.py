@@ -1,4 +1,4 @@
-"""Sequential workflows preserve staging, reports, publication, and item identity."""
+"""Sequential workflows preserve staging, reports, and item identity."""
 
 import json
 import shutil
@@ -28,7 +28,7 @@ def batch_options(catalog, tmp_path, **overrides):
     )
 
 
-def test_sequential_batch_preserves_full_source_and_publishes_once_per_skill(catalog, tmp_path):
+def test_sequential_batch_preserves_full_source_per_skill(catalog, tmp_path):
     second = catalog["skill"].parent / "other"
     shutil.copytree(catalog["skill"], second)
     (second / "SKILL.md").write_text((second / "SKILL.md").read_text().replace("demo", "other"))
@@ -39,13 +39,9 @@ def test_sequential_batch_preserves_full_source_and_publishes_once_per_skill(cat
         events.append((self.config.name, name))
         return original(self, name, result)
 
-    with (
-        patch.object(Operations, "execute", execute),
-        patch("abevalflow.persistence.service.publish", return_value=[StepResult(name="s3")]) as publish,
-    ):
-        directory, result = run_batch(["pack/demo", "pack/other"], batch_options(catalog, tmp_path, persist="s3"), {})
+    with patch.object(Operations, "execute", execute):
+        directory, result = run_batch(["pack/demo", "pack/other"], batch_options(catalog, tmp_path), {})
     assert result.exit_code == 0
-    assert publish.call_count == 2
     assert [name for skill, name in events if skill == "demo"] == [
         "prepare",
         "structure",
@@ -60,7 +56,7 @@ def test_sequential_batch_preserves_full_source_and_publishes_once_per_skill(cat
         assert (run / "reports/scorecard.json").is_file()
         assert (run / "source/pack/skills/demo/SKILL.md").is_file()
         assert (run / "source/pack/skills/other/SKILL.md").is_file()
-    summary = summarize(directory, ["pack/demo", "pack/other"], "abc123", {1}, {"s3"})
+    summary = summarize(directory, ["pack/demo", "pack/other"], "abc123", {1})
     assert summary["results"]["tier1"]["result"] == "SUCCESS"
     assert summary["items"][1]["tier2"]["result"] == "SKIPPED"
     assert summary["results"]["tier2"]["result"] == "SKIPPED"
@@ -74,7 +70,7 @@ def test_sequential_batch_preserves_full_source_and_publishes_once_per_skill(cat
 def test_skipped_tier_is_preserved_in_tekton_results(catalog, tmp_path):
     directory, _ = run_batch(["pack/demo"], batch_options(catalog, tmp_path), {})
     results = tmp_path / "tekton-results"
-    assert emit_results(directory, ["pack/demo"], "abc123", {1}, set(), results) == 0
+    assert emit_results(directory, ["pack/demo"], "abc123", {1}, results) == 0
     assert json.loads((results / "TEST_OUTPUT_TIER_B").read_text())["result"] == "SKIPPED"
     assert json.loads((results / "TEST_OUTPUT").read_text())["result"] == "SUCCESS"
 
@@ -83,7 +79,7 @@ def test_missing_skill_is_recorded_and_later_skill_still_runs(catalog, tmp_path,
     directory, result = run_batch(["pack/missing", "pack/demo"], batch_options(catalog, tmp_path), {})
     assert result.exit_code == 3
     assert [i.status for i in result.items] == ["error", "completed"]
-    assert emit_results(directory, ["pack/missing", "pack/demo"], "abc123", {1}, set(), tmp_path / "results") == 1
+    assert emit_results(directory, ["pack/missing", "pack/demo"], "abc123", {1}, tmp_path / "results") == 1
     summary = json.loads((directory / "summary.json").read_text())
     assert summary["items"][0]["tier1"]["result"] == "ERROR"
     assert "Skill directory must contain SKILL.md" in summary["items"][0]["tier1"]["note"]
@@ -167,10 +163,14 @@ def test_export_fails_closed_on_mismatched_or_incomplete_evidence(catalog, tmp_p
             child["config"]["tiers"] = [2]
         path.write_text(json.dumps(child))
     (directory / "batch.json").write_text(json.dumps(batch))
-    assert emit_results(directory, ["pack/demo"], "abc123", {1}, set(), tmp_path / "results") == 1
+    assert emit_results(directory, ["pack/demo"], "abc123", {1}, tmp_path / "results") == 1
 
 
-def test_missing_manifest_and_failed_oci_attachment_emit_error_results(tmp_path):
+@pytest.mark.parametrize("receipt", [None, "[]", '{"uri":"other"}'])
+def test_missing_manifest_and_failed_oci_attachment_emit_error_results(tmp_path, receipt):
+    attachment = tmp_path / "receipt.json"
+    if receipt is not None:
+        attachment.write_text(receipt)
     directory = tmp_path / "missing"
     assert (
         emit_results(
@@ -178,10 +178,10 @@ def test_missing_manifest_and_failed_oci_attachment_emit_error_results(tmp_path)
             ["pack/demo"],
             "abc123",
             {1},
-            set(),
             tmp_path / "results",
             "quay.io/example/image",
             "sha256:" + "a" * 64,
+            attachment,
         )
         == 1
     )
@@ -201,11 +201,11 @@ def test_completed_trial_failure_is_informational_and_not_retried(catalog, tmp_p
         directory, result = run_batch(["pack/demo"], batch_options(catalog, tmp_path, tiers="2"), {})
     evaluate.assert_called_once()
     assert result.exit_code == 1
-    assert emit_results(directory, ["pack/demo"], "abc123", {2}, set(), tmp_path / "results") == 0
+    assert emit_results(directory, ["pack/demo"], "abc123", {2}, tmp_path / "results") == 0
     assert json.loads((tmp_path / "results/TEST_OUTPUT_TIER_B").read_text())["result"] == "FAILURE"
 
 
-def test_timeout_retry_does_not_repeat_scans_reviews_reporting_or_publication(catalog, tmp_path):
+def test_timeout_retry_does_not_repeat_scans_reviews_reporting(catalog, tmp_path):
     import subprocess
     from unittest.mock import MagicMock
 
@@ -214,8 +214,12 @@ def test_timeout_retry_does_not_repeat_scans_reviews_reporting_or_publication(ca
     prepare_submission(catalog, mode="single")
     runtime = MagicMock()
     invocations = []
+    generated = []
 
     def native(arguments, **kwargs):
+        if "--out" in arguments:
+            generated.append(arguments)
+            return 0
         invocations.append(arguments)
         if len(invocations) == 1:
             raise subprocess.TimeoutExpired("native", 1)
@@ -233,15 +237,18 @@ def test_timeout_retry_does_not_repeat_scans_reviews_reporting_or_publication(ca
         return original(self, name, result)
 
     with (
-        patch("abevalflow.execution.base.resolve_runtime", return_value=runtime),
+        patch("abevalflow.execution.harbor.resolve_runtime", return_value=runtime),
         patch("abevalflow.execution.harbor.cleanup_trials"),
         patch.object(Operations, "execute", execute),
-        patch("abevalflow.persistence.service.publish", return_value=[StepResult(name="s3")]) as publication,
     ):
-        directory, result = run_batch(["pack/demo"], batch_options(catalog, tmp_path, tiers="1,2", persist="s3"), {})
+        directory, result = run_batch(
+            ["pack/demo"], batch_options(catalog, tmp_path, tiers="1,2", trial_image="trial:test"), {}
+        )
     assert result.exit_code == 0
     assert phases == ["prepare", "structure", "security", "quality", "submission", "evaluate", "report"]
+    assert len(generated) == 1
     assert len(invocations) == 2
-    publication.assert_called_once()
-    summary = summarize(directory, ["pack/demo"], "abc123", {1, 2}, {"s3"})
-    assert all(v["result"] == "SUCCESS" for v in summary["results"].values())
+    summary = summarize(directory, ["pack/demo"], "abc123", {1, 2})
+    assert summary["results"]["tier1"]["result"] == "SUCCESS"
+    assert summary["results"]["tier2"]["result"] == "SUCCESS"
+    assert summary["results"]["publication"]["result"] == "SKIPPED"

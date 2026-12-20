@@ -443,3 +443,33 @@ class TestAEHEvalEngineEnum:
         # Should not raise
         errors = validate_submission(submission, eval_engine=EvalEngine.AEH)
         assert isinstance(errors, list)
+
+
+def test_pairwise_prompt_file_and_upstream_judge_selection(tmp_path):
+    submission = create_aeh_submission(tmp_path, include_eval_yaml=False)
+    (submission / "eval-control.yaml").write_text(yaml.safe_dump(VALID_EVAL_YAML))
+    comparison = {"name": "pairwise", "type": "llm", "prompt_file": "compare.txt"}
+    treatment = {**VALID_EVAL_YAML, "judges": [*VALID_EVAL_YAML["judges"], comparison]}
+    (submission / "eval-treatment.yaml").write_text(yaml.safe_dump(treatment))
+    prompt = submission / "compare.txt"
+    prompt.write_text("Compare against {{ annotations }}")
+    assert not validate_submission(submission, aeh_mode="pairwise")
+    prompt.write_text("Compare against {{ annotations_missing }}")
+    assert any("does not reference" in e for e in validate_submission(submission, aeh_mode="pairwise"))
+
+
+def test_pairwise_same_arm_rejected(tmp_path):
+    submission = create_aeh_submission(tmp_path)
+    errors = validate_submission(
+        submission, aeh_mode="pairwise", aeh_control_config="eval.yaml", aeh_treatment_config="eval.yaml"
+    )
+    assert any("different files" in e for e in errors)
+
+
+def test_mcp_only_control_rejects_skills_in_shadow_directory(tmp_path):
+    config = {**VALID_EVAL_YAML, "runner": {"plugin_dirs": ["pack-mcp-only"]}}
+    create_aeh_submission(tmp_path, eval_yaml_content=config)
+    skill = tmp_path / "pack-mcp-only/skills/demo"
+    skill.mkdir(parents=True)
+    (skill / "SKILL.md").write_text("# demo")
+    assert any("must not contain skills" in message for message in validate_submission(tmp_path))
