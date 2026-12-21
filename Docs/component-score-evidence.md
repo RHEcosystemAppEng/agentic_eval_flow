@@ -37,7 +37,7 @@ An unrequested or unavailable behavior score is not taken from an older run.
 The evaluator writes 22 observations per skill. The post-build integration
 scenario verifies the attestation and report digest, then adds registration
 and ownership, declared dependencies and signed build provenance. Only that
-scenario needs publishing credentials.
+scenario needs publishing credentials. [Follow a fact into Compass](https://github.com/RHEcosystemAppEng/agentic-plugins/blob/konflux-p02/docs/evaluation-pipelines.md#how-do-my-facts-reach-compass) to check the publisher’s result for a specific push.
 
 Run both tiers and enable skill review to collect the model-based observations.
 `pairwise-performance-uplift` is 100 times the treatment pass rate minus
@@ -55,7 +55,7 @@ is 50%. If both arms pass the same number of cases, uplift is **0 percentage
 points**. A required Boolean check can zero the reward even when the judge
 prefers the report. With six matched cases, moving from four passes to six
 adds **33.3 percentage points**. Check the per-case rewards and errors before
-interpreting either number. [Worked examples](https://github.com/RHEcosystemAppEng/agentic-plugins/blob/b7ddd5d5e535e6ef3c616bcbed99982212a077f0/docs/tier-2-pairwise.md#interpret-the-scores)
+interpreting either number. [Worked examples](https://github.com/RHEcosystemAppEng/agentic-plugins/blob/konflux-p02/docs/tier-2-pairwise.md#interpret-the-scores)
 
 ## Chains result and full archive
 

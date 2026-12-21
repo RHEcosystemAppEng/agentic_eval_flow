@@ -3,7 +3,7 @@
 Start with [installation](../README.md#install). Run the examples from your skill
 catalog root. Tier 1 runs entirely locally with the included structure, security,
 and quality checks. No images, cluster, or model credentials are needed unless
-you enable optional capabilities. Tier 2 runs AEH trials on Kubernetes.
+you enable optional capabilities. Tier 2 uses [Agent Eval Harness (AEH)](https://github.com/fullsend-ai/agent-eval-harness) to run and grade test cases on Kubernetes.
 
 ```sh
 # Full Tier 1 with the scanners included in the CLI installation.
@@ -130,7 +130,7 @@ and the retained quality/security report contract.
 <summary>Optional Podman/Docker scanning</summary>
 
 For container-isolated Tier 1 scanning, use the runner selected by the plugin's
-PipelineRuns. From the [rh-sre checkout](https://github.com/RHEcosystemAppEng/agentic-plugins/blob/b7ddd5d5e535e6ef3c616bcbed99982212a077f0/docs/native-plugin-publication.md)
+PipelineRuns. From the [rh-sre checkout](https://github.com/RHEcosystemAppEng/agentic-plugins/blob/konflux-p02/docs/native-plugin-publication.md)
 with Mike Farah's `yq` v4, Podman and registry access, run the following.
 See [runtime pins](images.md#read-the-consumer-pins) for the release checks.
 

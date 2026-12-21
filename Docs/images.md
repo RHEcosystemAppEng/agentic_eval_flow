@@ -1,6 +1,7 @@
 # Image builds and releases
 
 The [Konflux builds](#ci) on `skill-evaluator` supply the two images used by rh-sre.
+The runner image contains the evaluator and [Agent Eval Harness (AEH) v1.73.0](https://github.com/fullsend-ai/agent-eval-harness/tree/v1.73.0). The trial image supplies the environment where the agent works on a case.
 Start with [the consumer pins](#read-the-consumer-pins) to reproduce a run.
 The Make targets below are for local builds and manual publication.
 
@@ -41,7 +42,7 @@ both flags can use the same reference. No scanner image is selected implicitly.
 ## Read the consumer pins
 
 From the GitHub plugin checkout, use Mike Farah's `yq` v4 to read the
-[PR](https://github.com/RHEcosystemAppEng/agentic-plugins/blob/b7ddd5d5e535e6ef3c616bcbed99982212a077f0/.tekton/rh-sre-pull-request.yaml) and [push](https://github.com/RHEcosystemAppEng/agentic-plugins/blob/b7ddd5d5e535e6ef3c616bcbed99982212a077f0/.tekton/rh-sre-push.yaml)
+[PR](https://github.com/RHEcosystemAppEng/agentic-plugins/blob/9d7589a95411f2931d15bf75d20d027545c014ca/.tekton/rh-sre-pull-request.yaml) and [push](https://github.com/RHEcosystemAppEng/agentic-plugins/blob/9d7589a95411f2931d15bf75d20d027545c014ca/.tekton/rh-sre-push.yaml)
 parameters. Each line prints a role and its immutable pullspec.
 
 ```sh

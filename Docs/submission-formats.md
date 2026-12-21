@@ -1,6 +1,9 @@
 # AEH submissions
 
-Plugin authors can start with the pairwise walkthrough linked from the owner guide. This reference explains the YAML fields, judges and fixtures that `abeval` consumes. The framework also includes a standalone submission to inspect alongside the catalog example. [Plugin owner guide](https://github.com/RHEcosystemAppEng/agentic-plugins/blob/b7ddd5d5e535e6ef3c616bcbed99982212a077f0/docs/native-plugin-publication.md) · [Standalone example](../submissions/aeh-pairwise-example/)
+A submission tells [Agent Eval Harness (AEH) v1.73.0](https://github.com/fullsend-ai/agent-eval-harness/tree/v1.73.0) which requests to try, which skill to load and how to grade the answers. A single run tests one configuration. A pairwise run compares a baseline (control) with a skill-enabled configuration (treatment).
+
+For your first case, follow the [pairwise tutorial](https://github.com/RHEcosystemAppEng/agentic-plugins/blob/konflux-p02/docs/tier-2-pairwise.md).
+Use this page to look up fields, judges and fixtures. [Standalone example](../submissions/aeh-pairwise-example/)
 
 Catalog skills live under `<pack>/skills/<skill>/SKILL.md`. An optional AEH
 submission lives at `submissions/<pack>/<skill>/` and contains:
@@ -172,7 +175,7 @@ judge can zero a scored case. To require every case to satisfy a workflow
 check, set its `min_pass_rate` to `1.0` under `thresholds`. The final
 pairwise judge compares the two arms after their individual cases have been scored.
 
-The [CVE example](https://github.com/RHEcosystemAppEng/agentic-plugins/blob/b7ddd5d5e535e6ef3c616bcbed99982212a077f0/submissions/rh-sre/cve-validation/eval-treatment.yaml)
+The [CVE example](https://github.com/RHEcosystemAppEng/agentic-plugins/blob/9d7589a95411f2931d15bf75d20d027545c014ca/submissions/rh-sre/cve-validation/eval-treatment.yaml)
 inherits per-case checks, updates the task rubric and adds a comparison judge.
 [Review and trial settings](konflux-integration-guide.md#model-settings-in-the-rh-sre-push)
 explain which fields affect each model call.

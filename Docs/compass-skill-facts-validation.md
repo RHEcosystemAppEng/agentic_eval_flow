@@ -8,10 +8,7 @@ It is available for a Compass rule to consume after the rule owner agrees on
 the scanner and threshold. The signed Component score contract includes the four
 existing values, the Skillsaw finding count, and the SkillSpector risk score.
 
-The evaluator produces evidence. When a separate scenario is installed and
-the triggering Component opts in, the [publication PipelineRun](https://github.com/RHEcosystemAppEng/konflux-ai5-evaluation/blob/main/pipelines/compass-publication/compass-publication.yaml)
-verifies the Snapshot before writing to Compass. See [signed Component skill
-scores](component-score-evidence.md) and [how to inspect the build](https://github.com/RHEcosystemAppEng/agentic-plugins/blob/b7ddd5d5e535e6ef3c616bcbed99982212a077f0/docs/evaluation-pipelines.md).
+A fact is a recorded observation about a skill. The evaluator stores facts in the report archive. The [publication PipelineRun](https://github.com/RHEcosystemAppEng/konflux-ai5-evaluation/blob/main/pipelines/compass-publication/compass-publication.yaml) uses the signed build attestation to locate and verify the report before sending facts to Compass. See [signed Component skill scores](component-score-evidence.md) and [how to trace a fact](https://github.com/RHEcosystemAppEng/agentic-plugins/blob/konflux-p02/docs/evaluation-pipelines.md#how-do-my-facts-reach-compass).
 The table identifies evidence gaps as well as available observations.
 
 The row numbers below refer to the [AI Skill Scorecard](https://docs.google.com/spreadsheets/d/1wsvAftNIdVXqGQXNXYHgd-gcZOpvXm1nebTP7jVK0dU/edit?gid=1245265869#gid=1245265869).
@@ -63,6 +60,5 @@ validation paths.
 The `evaluate` log identifies the skill, run, phase, status, verdict, and
 artifact names. Tier 1 scan entries show exit codes or finding counts and rule
 IDs. Tier 2 entries include the measured score and threshold, failed cases or
-checks, judge errors, and the AEH arm when execution fails. `summary.json` keeps per-skill failure reasons. For errors sending facts to
-Compass, inspect the publication scenario's `COMPASS_PUBLICATION` result. `runs/*/run.json` and `reports/` contain the
+checks, judge errors, and the AEH arm when execution fails. `summary.json` keeps per-skill failure reasons. For a missing Compass fact, [check the separate publisher](https://github.com/RHEcosystemAppEng/agentic-plugins/blob/konflux-p02/docs/evaluation-pipelines.md#how-do-my-facts-reach-compass). Its `publish-compass` Task reports `facts_published` on success. `runs/*/run.json` and `reports/` contain the
 corresponding evidence and per-case detail.

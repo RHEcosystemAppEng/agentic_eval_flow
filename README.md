@@ -1,19 +1,19 @@
 # Agentic Eval Flow
 
-`abevalflow` validates skills and runs Agent Eval Harness (AEH) evaluations through
-Harbor on Kubernetes/OpenShift. Install the `abeval` CLI locally or in a container.
+`abevalflow` validates skills and runs [Agent Eval Harness (AEH)](https://github.com/fullsend-ai/agent-eval-harness) evaluations.
+AEH runs and grades cases. [Harbor](https://harborframework.com/docs) manages the temporary trial environments on Kubernetes or OpenShift. Install the `abeval` CLI locally or in a container.
 The same application services power single-skill runs, sequential batches, and independent container phases.
 
 Use [`skill-evaluator`](https://github.com/RHEcosystemAppEng/agentic_eval_flow/tree/skill-evaluator)
 for the maintained evaluator and its Konflux image builds. Target that branch
-when opening a PR. The [rh-sre example](https://github.com/RHEcosystemAppEng/agentic-plugins/blob/b7ddd5d5e535e6ef3c616bcbed99982212a077f0/docs/README.md) connects this CLI
+when opening a PR. The [rh-sre example](https://github.com/RHEcosystemAppEng/agentic-plugins/blob/konflux-p02/docs/README.md) connects this CLI
 to a GitHub plugin, the shared Tekton catalog and the managed policy checks.
 
 ## Start here
 
 | What you need | Where to start |
 |---|---|
-| Author a Tier 2 pairwise submission | Start with the [plugin owner guide](https://github.com/RHEcosystemAppEng/agentic-plugins/blob/b7ddd5d5e535e6ef3c616bcbed99982212a077f0/docs/native-plugin-publication.md). Look up YAML fields and judges in [submission formats](Docs/submission-formats.md). |
+| Author a Tier 2 pairwise submission | Start with the [pairwise tutorial](https://github.com/RHEcosystemAppEng/agentic-plugins/blob/konflux-p02/docs/tier-2-pairwise.md). Look up YAML fields and judges in [submission formats](Docs/submission-formats.md). |
 | Try the CLI or interpret a run | [Install below](#install), then use the [CLI reference](Docs/cli.md) |
 | Change an evaluator or trial runtime | [Build and verify images](Docs/images.md) |
 | Integrate results into a Tekton build | [Batch and report contract](Docs/konflux-integration-guide.md) and [shared Task catalog on `main`](https://github.com/RHEcosystemAppEng/konflux-ai5-evaluation/blob/main/README.md) |
@@ -52,7 +52,7 @@ Skillsaw and SkillSpector. Local installations need both executables on
 
 ## External AEH runtime
 
-Tier 2 uses Agent Eval Harness v1.73.0 with the [judge compatibility patch](Docs/images.md#dependency-ownership) applied by the runtime installer and images.
+Tier 2 uses [AEH v1.73.0](https://github.com/fullsend-ai/agent-eval-harness/tree/v1.73.0) with the [judge compatibility patch](Docs/images.md#dependency-ownership) applied by the runtime installer and images.
 Install it once in an isolated environment:
 
 ```sh
@@ -206,21 +206,31 @@ and certification policies retain their submission-defined meanings.
 
 ## Local orchestration with remote trials
 
-The CLI runs on your laptop; trial pods run on the selected workload cluster.
+The CLI runs on your laptop. Trial pods run on the workload cluster and model calls consume quota.
+For rh-sre, follow the [live walkthrough](https://github.com/RHEcosystemAppEng/agentic-plugins/blob/konflux-p02/docs/native-plugin-publication.md#live-trials).
+For another plugin, install the [runtime](#external-aeh-runtime) and work from the catalog root.
+Replace the sample ID, workload settings, endpoints and image with values approved for your plugin.
+Load local credentials through your approved secret manager. Use the [environment reference](Docs/cli.md)
+for provider-specific settings.
 
 ```sh
-export KUBECONFIG=/path/to/workload.kubeconfig
+SKILL_ID=pack/my-skill
+export ABEVAL_KUBECONFIG=/path/to/workload.kubeconfig
+export ABEVAL_NAMESPACE=agentic-plugins-evaluation
+export ABEVAL_CREDENTIALS_SECRET=example-provider-credentials
+export ABEVAL_TRIAL_IMAGE=quay.io/example/trial@sha256:...
 export ABEVAL_LLM_BASE_URL=https://gateway.example/v1
 export ABEVAL_LLM_MODEL=review-model
-export ABEVAL_LLM_API_KEY='...'
+export ABEVAL_AGENT_BASE_URL=https://gateway.example
+export ABEVAL_JUDGE_BASE_URL=https://gateway.example/v1
+abeval doctor --source . --skill-id "$SKILL_ID" --tiers 1,2
+```
 
-abeval doctor ./pack/skills/my-skill --tiers 1,2 \
-  --namespace agentic-plugins-evaluation \
-  --trial-image quay.io/example/trial@sha256:...
+After preflight succeeds, start the trials. If you came from the plugin guide,
+return to its preflight step to include the review flags and output directory.
 
-abeval run ./pack/skills/my-skill --tiers 1,2 \
-  --namespace agentic-plugins-evaluation \
-  --trial-image quay.io/example/trial@sha256:...
+```sh
+abeval run --source . --skill-id "$SKILL_ID" --tiers 1,2
 ```
 
 An explicit kubeconfig overrides in-cluster credential discovery. `--kube-context`

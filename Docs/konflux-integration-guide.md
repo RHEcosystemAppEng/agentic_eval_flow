@@ -2,29 +2,29 @@
 
 Use `skill-evaluator` for the CLI and [its two images](images.md#ci).
 The [shared catalog](https://github.com/RHEcosystemAppEng/konflux-ai5-evaluation/blob/main/README.md) maintains the reusable Pipeline and Tasks.
-The consuming [GitHub PR](https://github.com/RHEcosystemAppEng/agentic-plugins/blob/b7ddd5d5e535e6ef3c616bcbed99982212a077f0/.tekton/rh-sre-pull-request.yaml) and
-[push](https://github.com/RHEcosystemAppEng/agentic-plugins/blob/b7ddd5d5e535e6ef3c616bcbed99982212a077f0/.tekton/rh-sre-push.yaml) definitions select exact digests.
+The consuming [GitHub PR](https://github.com/RHEcosystemAppEng/agentic-plugins/blob/9d7589a95411f2931d15bf75d20d027545c014ca/.tekton/rh-sre-pull-request.yaml) and
+[push](https://github.com/RHEcosystemAppEng/agentic-plugins/blob/9d7589a95411f2931d15bf75d20d027545c014ca/.tekton/rh-sre-push.yaml) definitions select exact digests.
 
 ## Model settings in the rh-sre push
 
 | Work | Configuration | Credential location |
 |---|---|---|
 | Skill and submission reviews | `skill-review: 'true'`, `submission-review: 'on'` and `llm-model: rits/zai-org/glm-5-3` | Konflux review Secret |
-| Agent | `models.skill` in the [control](https://github.com/RHEcosystemAppEng/agentic-plugins/blob/b7ddd5d5e535e6ef3c616bcbed99982212a077f0/submissions/rh-sre/cve-validation/eval-control.yaml), inherited by [treatment](https://github.com/RHEcosystemAppEng/agentic-plugins/blob/b7ddd5d5e535e6ef3c616bcbed99982212a077f0/submissions/rh-sre/cve-validation/eval-treatment.yaml) | Trial namespace provider Secret |
+| Agent | `models.skill` in the [control](https://github.com/RHEcosystemAppEng/agentic-plugins/blob/9d7589a95411f2931d15bf75d20d027545c014ca/submissions/rh-sre/cve-validation/eval-control.yaml), inherited by [treatment](https://github.com/RHEcosystemAppEng/agentic-plugins/blob/9d7589a95411f2931d15bf75d20d027545c014ca/submissions/rh-sre/cve-validation/eval-treatment.yaml) | Trial namespace provider Secret |
 | Scoring and comparison | `models.judge` and per-judge settings in the profiles | Provider credentials in the execution environment for each judge |
 
 The push leaves both agent and judge overrides unset. The profiles use GLM 5.3
 with medium effort. The control loads the mock plugin. The treatment replaces
-that directory with the full rh-sre plugin. Use the [pairwise walkthrough](https://github.com/RHEcosystemAppEng/agentic-plugins/blob/b7ddd5d5e535e6ef3c616bcbed99982212a077f0/docs/tier-2-pairwise.md)
+that directory with the full rh-sre plugin. Use the [pairwise walkthrough](https://github.com/RHEcosystemAppEng/agentic-plugins/blob/konflux-p02/docs/tier-2-pairwise.md)
 to change one submission. See [model syntax](submission-formats.md#models-and-effort)
 for the different agent and judge prefixes.
 
 The PR runs Tier 1. For a matching push to `main`, the pinned
-[selector](https://github.com/RHEcosystemAppEng/konflux-ai5-evaluation/blob/8a8d5ac9df34a006004189dea3158cd9a9a73559/task/check-pr-label/check-pr-label.yaml) resolves `auto` using the merged PR's `evaluate`
-label. The pinned 0.3.0 selector and [0.4.1](https://github.com/RHEcosystemAppEng/konflux-ai5-evaluation/blob/480108e80a760c86a7ef6734c50dd4eaf4201063/task/check-pr-label/check-pr-label.yaml) both return `tiers`.
-Version 0.4.1 also supports generic `has-label` checks. The build maps
-Pipeline `git-url` to Task `source-url` to select the plugin interface.
-[Check the consumer pin](https://github.com/RHEcosystemAppEng/agentic-plugins/blob/b7ddd5d5e535e6ef3c616bcbed99982212a077f0/docs/evaluation-pipelines.md#check-the-selector-bundle)
+[selector](https://github.com/RHEcosystemAppEng/konflux-ai5-evaluation/blob/286a9d8f2b490841da9f75e8f3a2d4b19e7e5bde/task/check-pr-label/check-pr-label.yaml) resolves `auto` using the merged PR's `evaluate`
+label. The pinned 0.4.2 Task returns `tiers` in plugin mode. Its separate
+generic mode returns `has-label`. To select plugin mode, the build maps
+Pipeline `git-url` to Task `source-url`.
+[Check the consumer pin](https://github.com/RHEcosystemAppEng/agentic-plugins/blob/konflux-p02/docs/evaluation-pipelines.md#check-the-selector-bundle)
 before upgrading. The CLI still receives only resolved tiers.
 
 ## From a prepared package to signed evidence
@@ -54,10 +54,10 @@ abeval batch-results --batch-dir "$ABEVAL_OUTPUT" --revision "$ABEVAL_REVISION" 
 
 Inspect `TEST_OUTPUT_TIER_A`, `TEST_OUTPUT_TIER_B`, `TEST_OUTPUT_PUBLICATION`, `TEST_OUTPUT` and `IMAGES_PROCESSED` on the TaskRun. The evaluator writes the same Tier 1 aggregate to Task `TEST_OUTPUT` and `TEST_OUTPUT_TIER_A`. Pipeline `TEST_OUTPUT` forwards the latter. The detailed reports retain individual findings. Unrequested Tier 2 is `SKIPPED`. The downstream verifier checks the archive, package and compact results before EC reads the signed provenance. See [CLI exit codes and batch commands](cli.md#existing-runs-and-exit-codes).
 
-The [report walkthrough](https://github.com/RHEcosystemAppEng/agentic-plugins/blob/b7ddd5d5e535e6ef3c616bcbed99982212a077f0/docs/evaluation-pipelines.md#retrieve-the-reports)
+The [report walkthrough](https://github.com/RHEcosystemAppEng/agentic-plugins/blob/konflux-p02/docs/evaluation-pipelines.md#retrieve-the-reports)
 shows how to recover one skill's evidence. The build reads Compass context.
 Writing facts requires a separate [publication PipelineRun](https://github.com/RHEcosystemAppEng/konflux-ai5-evaluation/blob/main/pipelines/compass-publication/compass-publication.yaml) in a
-configured scenario. The rh-sre source example alone does not enable it.
+configured scenario. It checks the signed build statement (attestation), retrieves the matching report and submits each skill’s facts to Compass. The GitHub rh-sre example leaves this disabled. [Check whether publication ran](https://github.com/RHEcosystemAppEng/agentic-plugins/blob/konflux-p02/docs/evaluation-pipelines.md#how-do-my-facts-reach-compass).
 
 ## Run a skill independently
 
