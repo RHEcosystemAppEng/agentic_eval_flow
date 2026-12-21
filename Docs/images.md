@@ -1,7 +1,9 @@
 # Image builds and releases
 
-The [Konflux builds](#ci) on `skill-evaluator` supply the two images used by rh-sre.
+The [Konflux builds](#ci) on `skill-evaluator` supply the two **evaluation** images used by rh-sre.
 The runner image contains the evaluator and [Agent Eval Harness (AEH) v1.73.0](https://github.com/fullsend-ai/agent-eval-harness/tree/v1.73.0). The trial image supplies the environment where the agent works on a case.
+
+For packaging, evidence verification, catalog reads and optional Compass publication, use the [plugin tools image](https://github.com/RHEcosystemAppEng/konflux-ai5-evaluation/blob/66e74146dc6120b06186cbcd910e44fc86bde153/docs/onboarding.md#choose-the-plugin-tools-image). Changing that image leaves the runner and trial images unchanged.
 Start with [the consumer pins](#read-the-consumer-pins) to reproduce a run.
 The Make targets below are for local builds and manual publication.
 
