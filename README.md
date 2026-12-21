@@ -4,25 +4,30 @@
 Harbor on Kubernetes/OpenShift. Install the `abeval` CLI locally or in a container.
 The same application services power single-skill runs, sequential batches, and independent container phases.
 
+Use [`skill-evaluator`](https://github.com/RHEcosystemAppEng/agentic_eval_flow/tree/skill-evaluator)
+for the maintained evaluator and its Konflux image builds. Target that branch
+when opening a PR. The [rh-sre example](https://github.com/RHEcosystemAppEng/agentic-plugins/blob/9432d2575500be37415962c740623ffc58d55f86/docs/README.md) connects this CLI
+to a GitHub plugin, the shared Tekton catalog and the managed policy checks.
+
 ## Start here
 
 | What you need | Where to start |
 |---|---|
-| Author a Tier 2 pairwise submission | Start with the [plugin owner guide](https://gitlab.cee.redhat.com/ai5-marketplace/agentic-plugins/-/blob/per-plugin-componnent/docs/native-plugin-publication.md). Look up YAML fields and judges in [submission formats](Docs/submission-formats.md). |
+| Author a Tier 2 pairwise submission | Start with the [plugin owner guide](https://github.com/RHEcosystemAppEng/agentic-plugins/blob/9432d2575500be37415962c740623ffc58d55f86/docs/native-plugin-publication.md). Look up YAML fields and judges in [submission formats](Docs/submission-formats.md). |
 | Try the CLI or interpret a run | [Install below](#install), then use the [CLI reference](Docs/cli.md) |
 | Change an evaluator or trial runtime | [Build and verify images](Docs/images.md) |
-| Integrate results into a Tekton build | [Batch and report contract](Docs/konflux-integration-guide.md) and [shared Task catalog on `per-plugin-componnent`](https://github.com/RHEcosystemAppEng/konflux-ai5-evaluation/blob/per-plugin-componnent/README.md) |
+| Integrate results into a Tekton build | [Batch and report contract](Docs/konflux-integration-guide.md) and [shared Task catalog on `main`](https://github.com/RHEcosystemAppEng/konflux-ai5-evaluation/blob/main/README.md) |
 
 ## Install
 
-Python 3.12–3.14 is supported. From a checkout:
+Use Python 3.12–3.14 and uv from the repository root.
 
 ```sh
 uv tool install .
 abeval --version
 ```
 
-Install the optional capabilities you need:
+For reviews, trials and tracing, use this installation instead.
 
 ```sh
 uv tool install '.[llm,runner,observability]'
@@ -268,8 +273,8 @@ To regenerate a report from the recorded evidence, run
 `abeval report --run-dir ".abeval/runs/$RUN_ID"` with the same CLI version.
 
 Konflux attaches the reports to the built image. Tekton results carry the compact
-skill scores and evidence digest into the build attestation. The separate Compass
-scenario verifies this evidence. A future PostgreSQL importer can consume the
+skill scores and evidence digest into the build attestation. When installed, a separate Compass
+scenario verifies this evidence before publishing facts. A future PostgreSQL importer can consume the
 same handoff and retrieve detailed reports from OCI. CLI 0.8 removes direct
 publication, storage credentials and the storage extra. Start a new run when
 upgrading from 0.7, and finish existing runs with their original CLI.

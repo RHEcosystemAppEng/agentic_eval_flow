@@ -3,7 +3,7 @@
 Component evidence schema `2.0` records all skill facts in the OCI report.
 `build_scorecard_facts` builds the records from the run evidence without a
 database or Compass connection. PR builds also produce score evidence.
-The following checks are the values projected inline for release policy.
+The compact result projects six distinct values for the eight policy checks below.
 
 | Check ID | Source | Value type |
 |---|---|---|
@@ -17,8 +17,7 @@ The following checks are the values projected inline for release policy.
 | `skillspector-security-validation` | `skillspector_risk_score_100` | 0–100 risk score |
 
 Numeric values round half up to one decimal place.
-Behavior is the treatment mean reward, including pairwise evaluations; it is
-not pairwise win rate or the authored evaluation gate's pass/fail score.
+Behavior is 100 times the mean treatment reward, including in pairwise mode.
 There is currently one security scan score and one quality scan score. Advanced
 security and instruction quality apply their own thresholds to those sources.
 
@@ -47,6 +46,16 @@ this measurement. Single mode, missing scores, duplicate or mismatched cases
 and incomplete coverage of the validated dataset leave it unavailable.
 Skillsaw records whether it found issues and the finding count. SkillSpector
 records risk only for a complete static scan. Each scanner has its own status.
+
+### Why a win can give zero uplift
+
+A case passes for uplift when its arm earns positive reward. With one treatment
+win and one tie the [CLI preference rate](submission-formats.md#evaluation-policy)
+is 50%. If both arms pass the same number of cases, uplift is **0 percentage
+points**. A required Boolean check can zero the reward even when the judge
+prefers the report. With six matched cases, moving from four passes to six
+adds **33.3 percentage points**. Check the per-case rewards and errors before
+interpreting either number. [Worked examples](https://github.com/RHEcosystemAppEng/agentic-plugins/blob/9432d2575500be37415962c740623ffc58d55f86/docs/tier-2-pairwise.md#interpret-the-scores)
 
 ## Chains result and full archive
 

@@ -8,7 +8,11 @@ It is available for a Compass rule to consume after the rule owner agrees on
 the scanner and threshold. The signed Component score contract includes the four
 existing values, the Skillsaw finding count, and the SkillSpector risk score.
 
-A separate [Konflux publication scenario](https://gitlab.cee.redhat.com/ai5-marketplace/agentic-plugins/-/blob/per-plugin-componnent/konflux/rh-sre-compass-publication.yaml) verifies signed build evidence before sending facts to Compass. The evaluator's role ends at evidence generation. See [signed Component skill scores](component-score-evidence.md).
+The evaluator produces evidence. When a separate scenario is installed and
+the triggering Component opts in, the [publication PipelineRun](https://github.com/RHEcosystemAppEng/konflux-ai5-evaluation/blob/main/pipelines/compass-publication/compass-publication.yaml)
+verifies the Snapshot before writing to Compass. See [signed Component skill
+scores](component-score-evidence.md) and [how to inspect the build](https://github.com/RHEcosystemAppEng/agentic-plugins/blob/9432d2575500be37415962c740623ffc58d55f86/docs/evaluation-pipelines.md).
+The table identifies evidence gaps as well as available observations.
 
 The row numbers below refer to the [AI Skill Scorecard](https://docs.google.com/spreadsheets/d/1wsvAftNIdVXqGQXNXYHgd-gcZOpvXm1nebTP7jVK0dU/edit?gid=1245265869#gid=1245265869).
 

@@ -1,8 +1,8 @@
 # harness-eval 8.0.1 compatibility
 
-CLI 0.7.1 pins `harness-eval==8.0.1`. The upstream package is installed
+CLI 0.8 pins `harness-eval==8.0.1`. The upstream package is installed
 unchanged; no scanner fork, monkeypatch, suppression or threshold change is
-required. Cisco remains pinned to 2.3.1, and AEH/Harbor are unchanged.
+required. Cisco remains pinned to 2.3.1.
 
 ## Existing workflow contract
 
@@ -32,7 +32,7 @@ The default `quality-command=harness-eval` setting selects this adapter.
 Explicit custom executable overrides keep the legacy invocation contract:
 `COMMAND skill-submission-scan PATH --output-quality FILE --output-security FILE`.
 Custom overrides own their scanner implementation and version. Container quality
-images must include CLI 0.7.1's adapter module and its pinned
+images must include the CLI quality adapter and its pinned
 dependencies; the standard runner image includes both.
 
 ## Root and source handling

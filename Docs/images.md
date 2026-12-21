@@ -1,5 +1,9 @@
 # Image builds and releases
 
+The [Konflux builds](#ci) on `skill-evaluator` supply the two images used by rh-sre.
+Start with [the consumer pins](#read-the-consumer-pins) to reproduce a run.
+The Make targets below are for local builds and manual publication.
+
 ## Build and verify a runtime
 
 From the framework root, use Python 3.12–3.14, uv, Make and Podman with a linux/amd64 builder. Set `IMAGE_REPOSITORY` to the registry repository you can publish to and `VERSION` to the chosen tag prefix. Use the same assignments for build and push.
@@ -34,35 +38,32 @@ image with `--trial-image`. For local Podman/Docker scanning, set
 `--security-image` and `--quality-image` to your published evaluation image;
 both flags can use the same reference. No scanner image is selected implicitly.
 
-## rh-sre v10 runtime pins
+## Read the consumer pins
 
-These linux/amd64 images pair CLI 0.8.0 with AEH 1.73.0. Both rh-sre events use the same pinned values.
+From the GitHub plugin checkout, use Mike Farah's `yq` v4 to read the
+[PR](https://github.com/RHEcosystemAppEng/agentic-plugins/blob/9432d2575500be37415962c740623ffc58d55f86/.tekton/rh-sre-pull-request.yaml) and [push](https://github.com/RHEcosystemAppEng/agentic-plugins/blob/9432d2575500be37415962c740623ffc58d55f86/.tekton/rh-sre-push.yaml)
+parameters. Each line prints a role and its immutable pullspec.
 
-| Input | Image |
-|---|---|
-| `evaluation-image` | `quay.io/ecosystem-appeng/konflux-skill-evaluation/aeh-skill-eval:v10-runner@sha256:018633775aac7dd6899ed3bb0e76f2b0ddaedffda5a563a424f04b1ee5544d23` |
-| `trial-image` | `quay.io/ecosystem-appeng/konflux-skill-evaluation/aeh-skill-eval:v10-trial@sha256:7b8c07fcb9c642cffe6364e151d732c8c0307b3069a1ab1540c743831a6d303a` |
+```sh
+for file in .tekton/rh-sre-pull-request.yaml .tekton/rh-sre-push.yaml; do
+  echo "$file"
+  yq -er '.spec.params[] | select(.name == "evaluation-image" or .name == "trial-image") |
+    [.name, .value] | @tsv' "$file"
+done
+```
 
-## Telco v5.2 runtime pins
+| Pipeline parameter | Konflux Component | Used where |
+|---|---|---|
+| `evaluation-image` | `skill-evaluator` | CLI, scanners, reviews, Harbor orchestration and evidence packaging on Konflux |
+| `trial-image` | `claude-code-trial-environment` | Claude Code, fixtures and verifier on the workload cluster |
 
-Both `rh-telco` PipelineRuns on `ai-sandbox` use the following references at commit `9aaa69898020dadbc1a0c7dda5f2c2375b85f74b`. Each row identifies the repository, tag and immutable manifest digest. [Pull request invocation](https://github.com/openshift-kni/ai-sandbox/blob/9aaa69898020dadbc1a0c7dda5f2c2375b85f74b/.tekton/rh-telco-pull_request.yaml) · [Push invocation](https://github.com/openshift-kni/ai-sandbox/blob/9aaa69898020dadbc1a0c7dda5f2c2375b85f74b/.tekton/rh-telco-push.yaml)
-
-| Pipeline parameter | Image reference |
-|---|---|
-| `evaluation-image` | `quay.io/ecosystem-appeng/agent-eval-harness:v5.2-runner@sha256:5f02a073a08fed87a7293d418d2f066686937d25a92beed8bc63d5ca156be584` |
-| `trial-image` | `quay.io/ecosystem-appeng/agent-eval-harness:v5.2-trial@sha256:a7c77f9ee17ba5ab0424308bc531b79804c81e99c189ac3c0b72902232804b65` |
-
-`v5.2` identifies the published images. These pins identify the Telco rollout referenced above. Build a new runner to pick up later CLI changes. Run `abeval --version` inside the pinned runner to inspect the installed CLI. Both images use AEH `v1.57.1` with the packaged judge backport. The runner orchestrates Harbor trials and the final comparison. The trial image executes the agent and per-case verifier. [Package metadata](../pyproject.toml) · [Telco model and tier settings](konflux-integration-guide.md)
-
-When rolling out a replacement, give the team maintaining the source PipelineRuns both full image references. Coordinate approval of the corresponding evaluator and trial digests with the managed policy owners. [Managed producer contract](https://gitlab.cee.redhat.com/ai5-marketplace/plugin-pipeline/-/blob/per-plugin-componnent/docs/CONSUMER-CONTRACT.md)
-
-## Historical releases
-
-Release `v1.0.6-runner` contains CLI `0.5.1` with the consolidated HTML report.
-It uses the existing `v1.0.2-trial` image.
-
-Release `v1.0.5-runner` added explicit score breakdowns and absolute treatment reward gates.
-It uses the existing `v1.0.2-trial` image.
+For a rollout, collect each successful push build's `IMAGE_URL`, `IMAGE_DIGEST`
+and source revision. Confirm that the runner and trial agree on AEH and its patch.
+Check registry access from each cluster. Coordinate the new digests with the
+[policy maintainers](https://gitlab.cee.redhat.com/ai5-marketplace/plugin-pipeline/-/blob/per-plugin-componnent/docs/MAINTAINING.md) and update both PipelineRuns.
+Validate a submission with the candidate runner and run a pairwise smoke test
+before relying on a new combination. Compare the build's resolved images with
+the approved digests when troubleshooting.
 
 ## Dependency ownership
 
@@ -77,14 +78,13 @@ Cisco Skill Scanner `2.3.1` and harness-eval `8.0.1` are pinned application
 dependencies. Both are installed unchanged. Cisco natively supports the standard
 space-separated `allowed-tools` declaration. Scanner regression tests exercise
 declared and undeclared tools through a complete local Tier 1 run.
-CLI 0.7.1 supplies an internal quality adapter to preserve the report and security-rule
+CLI 0.8 supplies an internal quality adapter to preserve the report and security-rule
 contract after upstream removed its submission command. Quality scanner images
 must contain this adapter; see [scanner upgrade compatibility](scanner-upgrade.md).
 
 The CLI 0.8.0 Containerfiles and local installer pin [AEH v1.73.0](https://github.com/fullsend-ai/agent-eval-harness/releases/tag/v1.73.0)
 at `56c620bae0abe89a19833abb73ad053b8a5e5797`. Build and pin a matching
-runner and trial image before enabling inherited profiles in CI. The published
-v5.2 digests above predate this support.
+runner and trial image before enabling inherited profiles in CI.
 
 Both images and the local installer apply the same
 [judge compatibility patch](../abevalflow/execution/aeh-v1.73.0-judge.patch).
@@ -112,8 +112,15 @@ steps do not install Python packages during evaluation.
 
 ## CI
 
-GitHub CI runs the Python checks and builds both Containerfiles. The existing
-Konflux `.tekton/agent-eval-harness-{push,pull-request}.yaml` definitions build
-the orchestrator component using the package's AEH pin. The trial component
-uses its Containerfile with the same repository-root build context. Component
-registrations and registry credentials belong to the deployment environment.
+Konflux watches `skill-evaluator` for the two Components.
+
+| Component | Pull request | Push | Build input |
+|---|---|---|---|
+| Runner | [PR](../.tekton/skill-evaluator-pull-request.yaml) | [Push](../.tekton/skill-evaluator-push.yaml) | [Runner Containerfile](../containers/agent-eval-harness/Containerfile) |
+| Trial | [PR](../.tekton/claude-code-trial-environment-pull-request.yaml) | [Push](../.tekton/claude-code-trial-environment-push.yaml) | [Trial Containerfile](../containers/aeh-trial/Containerfile) |
+
+The trial definitions filter changes to `containers/aeh-trial/` or the
+corresponding PipelineRun file. A change only to the shared judge patch can
+therefore trigger the runner alone. Check the trial build explicitly when a
+shared dependency changes. The separate [GitHub image workflow](../.github/workflows/images.yml)
+runs for pull requests, pushes to `main` and manual dispatch.

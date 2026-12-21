@@ -129,11 +129,14 @@ and the retained quality/security report contract.
 <details>
 <summary>Optional Podman/Docker scanning</summary>
 
-For container-isolated Tier 1 scanning, supply images containing the scanner executables. This example uses the Telco v5.2 runner for both. [Runtime pins](images.md#telco-v52-runtime-pins)
+For container-isolated Tier 1 scanning, use the runner selected by the plugin's
+PipelineRuns. From the [rh-sre checkout](https://github.com/RHEcosystemAppEng/agentic-plugins/blob/9432d2575500be37415962c740623ffc58d55f86/docs/native-plugin-publication.md)
+with Mike Farah's `yq` v4, Podman and registry access, run the following.
+See [runtime pins](images.md#read-the-consumer-pins) for the release checks.
 
 ```sh
-RUNNER_IMAGE=quay.io/ecosystem-appeng/agent-eval-harness:v5.2-runner@sha256:5f02a073a08fed87a7293d418d2f066686937d25a92beed8bc63d5ca156be584
-abeval run ./pack/skills/my-skill --scanner-runtime podman \
+RUNNER_IMAGE=$(yq -er '.spec.params[] | select(.name == "evaluation-image") | .value' .tekton/rh-sre-push.yaml)
+abeval run --source . --skill-id rh-sre/cve-validation --tiers 1 --scanner-runtime podman \
   --security-image "$RUNNER_IMAGE" --quality-image "$RUNNER_IMAGE"
 ```
 
@@ -282,10 +285,12 @@ abeval batch-results --batch-dir /workspace/batch --revision "$REVISION" \
   --skill-ids rh-sre/cve-validation rh-sre/cve-impact
 ```
 
-For Component evidence, pass the manifest and image arguments described above.
+CLI 0.8 accepts `--persist ''` on `batch` and `batch-results` for compatibility
+with Task 4. Omit it in new local commands. Nonempty destinations fail.
+For Component evidence, pass the [manifest and image arguments](konflux-integration-guide.md#from-a-prepared-package-to-signed-evidence).
 Konflux attaches the archive between packaging and result emission. The result
 includes a compact score projection and the digest of the detailed report.
-The separate publication scenario verifies the attestation before reading
+When configured, the separate publication scenario verifies the attestation before reading
 the detailed observations, including uplift. See [Component scores](component-score-evidence.md).
 
 `batch-package` archives batch.json plus every available skill's run.json and

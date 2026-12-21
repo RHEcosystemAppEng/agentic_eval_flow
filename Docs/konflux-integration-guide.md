@@ -1,21 +1,28 @@
 # Integrate the evaluator with a Konflux Component
 
-A Component build evaluates the whole plugin at the trusted clone's revision. The calling Pipeline selects the plugin, tiers, credentials and image digest. The CLI executes the batch, binds the results to the package and reports execution outcomes. Managed Enterprise Contract (EC) applies market requirements later.
+Use `skill-evaluator` for the CLI and [its two images](images.md#ci).
+The [shared catalog](https://github.com/RHEcosystemAppEng/konflux-ai5-evaluation/blob/main/README.md) maintains the reusable Pipeline and Tasks.
+The consuming [GitHub PR](https://github.com/RHEcosystemAppEng/agentic-plugins/blob/9432d2575500be37415962c740623ffc58d55f86/.tekton/rh-sre-pull-request.yaml) and
+[push](https://github.com/RHEcosystemAppEng/agentic-plugins/blob/9432d2575500be37415962c740623ffc58d55f86/.tekton/rh-sre-push.yaml) definitions select exact digests.
 
-The Telco reference is `ai-sandbox` commit `9aaa69898020dadbc1a0c7dda5f2c2375b85f74b`. Read `spec.pipelineRef.params` for the build Pipeline bundle, then `spec.params` for the Task bundles, images and runtime settings. For a past run, use its resolved digests. [Telco pull request](https://github.com/openshift-kni/ai-sandbox/blob/9aaa69898020dadbc1a0c7dda5f2c2375b85f74b/.tekton/rh-telco-pull_request.yaml) · [Telco push](https://github.com/openshift-kni/ai-sandbox/blob/9aaa69898020dadbc1a0c7dda5f2c2375b85f74b/.tekton/rh-telco-push.yaml) · [v5.2 runtime pins](images.md#telco-v52-runtime-pins)
+## Model settings in the rh-sre push
 
-## Model settings in the Telco push
+| Work | Configuration | Credential location |
+|---|---|---|
+| Skill and submission reviews | `skill-review: 'true'`, `submission-review: 'on'` and `llm-model: rits/zai-org/glm-5-3` | Konflux review Secret |
+| Agent | `models.skill` in the [control](https://github.com/RHEcosystemAppEng/agentic-plugins/blob/9432d2575500be37415962c740623ffc58d55f86/submissions/rh-sre/cve-validation/eval-control.yaml), inherited by [treatment](https://github.com/RHEcosystemAppEng/agentic-plugins/blob/9432d2575500be37415962c740623ffc58d55f86/submissions/rh-sre/cve-validation/eval-treatment.yaml) | Trial namespace provider Secret |
+| Scoring and comparison | `models.judge` and per-judge settings in the profiles | Provider credentials in the execution environment for each judge |
 
-At the reference commit the push sets `tiers: auto` and looks up the merged PR
-on `https://github.com/openshift-kni/ai-sandbox` against branch `main`. The
-`evaluate` label selects Tier 2, and the pull request invocation runs Tier 1.
-The push configures GLM 5.3 for advisory reviews. The two submission files
-configure DeepSeek V4.1 Flash at low effort for trial execution, per-case rubric
-judges, and final pairwise judging. This setup leaves the Pipeline's trial and
-judge model overrides empty so the submission settings take effect.
-[Push parameters](https://github.com/openshift-kni/ai-sandbox/blob/9aaa69898020dadbc1a0c7dda5f2c2375b85f74b/.tekton/rh-telco-push.yaml) ·
-[Control and treatment files](https://github.com/openshift-kni/ai-sandbox/tree/9aaa69898020dadbc1a0c7dda5f2c2375b85f74b/agentic-plugins/submissions/rh-telco/rds-policy-update) ·
-[Submission settings](submission-formats.md)
+The push leaves both agent and judge overrides unset. The profiles use GLM 5.3
+with medium effort. The control loads the mock plugin. The treatment replaces
+that directory with the full rh-sre plugin. Use the [pairwise walkthrough](https://github.com/RHEcosystemAppEng/agentic-plugins/blob/9432d2575500be37415962c740623ffc58d55f86/docs/tier-2-pairwise.md)
+to change one submission. See [model syntax](submission-formats.md#models-and-effort)
+for the different agent and judge prefixes.
+
+The PR runs Tier 1. For a matching push to `main`, the pinned
+[selector](https://github.com/RHEcosystemAppEng/konflux-ai5-evaluation/blob/8a8d5ac9df34a006004189dea3158cd9a9a73559/task/check-pr-label/check-pr-label.yaml) resolves `auto` using the merged PR's `evaluate`
+label. Keep a selector with a `tiers` result. The generic `has-label` Task
+requires different Pipeline wiring.
 
 ## From a prepared package to signed evidence
 
@@ -44,8 +51,10 @@ abeval batch-results --batch-dir "$ABEVAL_OUTPUT" --revision "$ABEVAL_REVISION" 
 
 Inspect `TEST_OUTPUT_TIER_A`, `TEST_OUTPUT_TIER_B`, `TEST_OUTPUT_PUBLICATION`, `TEST_OUTPUT` and `IMAGES_PROCESSED` on the TaskRun. The evaluator writes the same Tier 1 aggregate to Task `TEST_OUTPUT` and `TEST_OUTPUT_TIER_A`. Pipeline `TEST_OUTPUT` forwards the latter. The detailed reports retain individual findings. Unrequested Tier 2 is `SKIPPED`. The downstream verifier checks the archive, package and compact results before EC reads the signed provenance. See [CLI exit codes and batch commands](cli.md#existing-runs-and-exit-codes).
 
-A separate post-build Konflux scenario can verify the signed evidence and publish
-the resulting facts to Compass. [Reference publication scenario](https://gitlab.cee.redhat.com/ai5-marketplace/agentic-plugins/-/blob/per-plugin-componnent/konflux/rh-sre-compass-publication.yaml)
+The [report walkthrough](https://github.com/RHEcosystemAppEng/agentic-plugins/blob/9432d2575500be37415962c740623ffc58d55f86/docs/evaluation-pipelines.md#retrieve-the-reports)
+shows how to recover one skill's evidence. The build reads Compass context.
+Writing facts requires a separate [publication PipelineRun](https://github.com/RHEcosystemAppEng/konflux-ai5-evaluation/blob/main/pipelines/compass-publication/compass-publication.yaml) in a
+configured scenario. The rh-sre source example alone does not enable it.
 
 ## Run a skill independently
 
@@ -93,13 +102,23 @@ its exit code describes the whole run, including earlier failed phases.
 * For a publication error, check the Task's `attach-oci-reports` and `emit-results` steps. `TEST_OUTPUT_PUBLICATION` covers the OCI receipt. Without a requested attachment it is `SKIPPED`.
 * A missing score calls for checking the score contract, requested tiers, scanner availability and per-skill reports. Preserve unavailable values. The framework keeps the full evidence even when a market only requires a subset of checks.
 
-Framework maintainers build the evaluator and trial images. Catalog maintainers test the Tekton Tasks and publish Task bundles. Source repository owners consume the approved digests in their PipelineRuns. The managed team maintains producer approvals, EC policies and releases. [Runtime image runbook](images.md) · [Shared Task catalog](https://github.com/RHEcosystemAppEng/konflux-ai5-evaluation/blob/per-plugin-componnent/README.md) · [Tenant runbook](https://gitlab.cee.redhat.com/ai5-marketplace/plugin-pipeline/-/blob/per-plugin-componnent/RUNBOOK.md)
+Framework maintainers build the evaluator and trial images. Catalog maintainers test the Tekton Tasks and publish Task bundles. Source repository owners consume the approved digests in their PipelineRuns. The managed team maintains producer approvals, EC policies and releases. [Runtime image runbook](images.md) · [Shared Task catalog](https://github.com/RHEcosystemAppEng/konflux-ai5-evaluation/blob/main/README.md) · [Tenant runbook](https://gitlab.cee.redhat.com/ai5-marketplace/plugin-pipeline/-/blob/per-plugin-componnent/RUNBOOK.md)
 
 ## Migrating to CLI 0.8
 
-The rh-sre v10 runner accepts the empty storage option passed by Task 4 on `batch` and `batch-results`. Nonempty destinations are rejected. Evaluation Task 5 and component Pipeline 3 remove that option.
-Remove legacy storage params from consumers when switching bundles. On older bundles
-whose push default enables a destination, keep the empty `persist` override until then.
-The evaluator needs no database or object-store credentials. A future database
-consumer should verify the image subject, source revision and evidence digest,
-then use the compact scores or fetch the bound OCI reports for case-level detail.
+With `plugin-component-build` 2.0.0 and `aeh-skill-eval` 4.0.0, include this
+entry in `spec.params` for **both** consumer PipelineRuns.
+
+```yaml
+- name: persist
+  value: ''
+```
+
+The Pipeline defaults to `postgres`. The Task forwards `--persist` to
+`batch` and `batch-results`. CLI 0.8 accepts the empty value for compatibility
+and rejects nonempty destinations. OCI attachment still uses the image URL
+and digest. The evaluator needs no database, S3 or Compass publishing credentials.
+
+A downstream database consumer should verify signed provenance, image subject,
+source revision and evidence digest before using the compact scores or the
+bound archive. Database ingestion is outside this workflow.

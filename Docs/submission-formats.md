@@ -1,6 +1,6 @@
 # AEH submissions
 
-Plugin authors can start with the pairwise walkthrough linked from the owner guide. This reference explains the YAML fields, judges and fixtures that `abeval` consumes. The framework also includes a standalone submission to inspect alongside the catalog example. [Plugin owner guide](https://gitlab.cee.redhat.com/ai5-marketplace/agentic-plugins/-/blob/per-plugin-componnent/docs/native-plugin-publication.md) · [Standalone example](../submissions/aeh-pairwise-example/)
+Plugin authors can start with the pairwise walkthrough linked from the owner guide. This reference explains the YAML fields, judges and fixtures that `abeval` consumes. The framework also includes a standalone submission to inspect alongside the catalog example. [Plugin owner guide](https://github.com/RHEcosystemAppEng/agentic-plugins/blob/9432d2575500be37415962c740623ffc58d55f86/docs/native-plugin-publication.md) · [Standalone example](../submissions/aeh-pairwise-example/)
 
 Catalog skills live under `<pack>/skills/<skill>/SKILL.md`. An optional AEH
 submission lives at `submissions/<pack>/<skill>/` and contains:
@@ -29,10 +29,10 @@ supply it through metadata or `--plugin-name`.
 
 `aeh_mode: pairwise` selects separate control and treatment configs. Override
 their filenames with `aeh_control_config` and `aeh_treatment_config`.
-`abevalflow/schemas.py` defines supported metadata, including gate policy,
+[The metadata schema](../abevalflow/schemas.py) defines supported metadata, including gate policy,
 certification policy, resource limits, and advisory-review
 settings. Unknown fields are rejected. `security_scan` remains accepted for
-existing catalog metadata; the shared task always runs deterministic Tier A
+existing catalog metadata; the shared task always runs deterministic Tier 1
 scans. The operational policy checks the declared `cpus`, `memory_mb` and
 `agent_timeout_sec`. These metadata declarations do not set Harbor resources.
 Use `execution.agent_timeout` and `execution.verifier_timeout` in the evaluation
@@ -40,9 +40,10 @@ YAML to set positive integer deadlines in seconds. The unused
 `security_scan_use_llm` input has been removed. `experiment.n_trials` remains accepted
 for existing catalog metadata; AEH's own configuration controls execution.
 
-Each eval config declares `models.skill` (or a model string), judges, and the
+Each resolved profile declares `models.skill` (or a model string), judges, and the
 case dataset. `runner.plugin_dirs` entries resolve relative to the submission
-directory and contain the relevant `SKILL.md` files. If `skill` is declared,
+directory. A control can point at an MCP-only directory without skills.
+If `execution.skill` is declared,
 it must match metadata's `name` so report paths agree across steps.
 
 ## Evaluation policy
@@ -106,8 +107,8 @@ runner:
   type: claude-code
   effort: medium
 models:
-  skill: anthropic/rits/deepseek-ai/DeepSeek-V4.1-Flash-1017
-  judge: anthropic:/rits/deepseek-ai/DeepSeek-V4.1-Flash-1017
+  skill: anthropic/rits/zai-org/glm-5-3
+  judge: anthropic:/rits/zai-org/glm-5-3
 judges:
   - name: accuracy
     type: llm
@@ -171,15 +172,17 @@ judge can zero a scored case. To require every case to satisfy a workflow
 check, set its `min_pass_rate` to `1.0` under `thresholds`. The final
 pairwise judge compares the two arms after their individual cases have been scored.
 
-The Telco treatment defines two mutually exclusive weighted rubrics, each with
-weight `1.0`, and a final judge named `pairwise`. The runtime settings and
-model overrides used with those files are documented in the integration guide.
-[Telco treatment](https://github.com/nemerna/ai-sandbox/blob/e40de6604ff565614c183d2e968da3c7c737693d/agentic-plugins/submissions/rh-telco/rds-policy-update/eval-treatment.yaml) · [Telco model settings](konflux-integration-guide.md#model-settings-in-the-telco-push)
+The [CVE example](https://github.com/RHEcosystemAppEng/agentic-plugins/blob/9432d2575500be37415962c740623ffc58d55f86/submissions/rh-sre/cve-validation/eval-treatment.yaml)
+inherits per-case checks, updates the task rubric and adds a comparison judge.
+[Review and trial settings](konflux-integration-guide.md#model-settings-in-the-rh-sre-push)
+explain which fields affect each model call.
 
-From the plugin source root containing both the pack and its `submissions/` directory, validate the authored files. This example uses the `rh-sre/system-context` submission in the consumer blueprint. [Example files](https://gitlab.cee.redhat.com/ai5-marketplace/agentic-plugins/-/tree/per-plugin-componnent/submissions/rh-sre/system-context)
+From the GitHub plugin root, check the pair and the optional single profile
+against the same cases. Install the [pinned runtime](../README.md#install) first.
 
 ```sh
-abeval validate submission submissions/rh-sre/system-context
+abeval validate submission submissions/rh-sre/cve-validation --aeh-mode pairwise
+abeval validate submission submissions/rh-sre/cve-validation --aeh-mode single
 ```
 
 ## MCP fixtures
