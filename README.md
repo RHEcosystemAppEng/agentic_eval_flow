@@ -6,14 +6,14 @@ The same application services power single-skill runs, sequential batches, and i
 
 Use [`skill-evaluator`](https://github.com/RHEcosystemAppEng/agentic_eval_flow/tree/skill-evaluator)
 for the maintained evaluator and its Konflux image builds. Target that branch
-when opening a PR. The [rh-sre example](https://github.com/RHEcosystemAppEng/agentic-plugins/blob/9432d2575500be37415962c740623ffc58d55f86/docs/README.md) connects this CLI
+when opening a PR. The [rh-sre example](https://github.com/RHEcosystemAppEng/agentic-plugins/blob/b7ddd5d5e535e6ef3c616bcbed99982212a077f0/docs/README.md) connects this CLI
 to a GitHub plugin, the shared Tekton catalog and the managed policy checks.
 
 ## Start here
 
 | What you need | Where to start |
 |---|---|
-| Author a Tier 2 pairwise submission | Start with the [plugin owner guide](https://github.com/RHEcosystemAppEng/agentic-plugins/blob/9432d2575500be37415962c740623ffc58d55f86/docs/native-plugin-publication.md). Look up YAML fields and judges in [submission formats](Docs/submission-formats.md). |
+| Author a Tier 2 pairwise submission | Start with the [plugin owner guide](https://github.com/RHEcosystemAppEng/agentic-plugins/blob/b7ddd5d5e535e6ef3c616bcbed99982212a077f0/docs/native-plugin-publication.md). Look up YAML fields and judges in [submission formats](Docs/submission-formats.md). |
 | Try the CLI or interpret a run | [Install below](#install), then use the [CLI reference](Docs/cli.md) |
 | Change an evaluator or trial runtime | [Build and verify images](Docs/images.md) |
 | Integrate results into a Tekton build | [Batch and report contract](Docs/konflux-integration-guide.md) and [shared Task catalog on `main`](https://github.com/RHEcosystemAppEng/konflux-ai5-evaluation/blob/main/README.md) |

@@ -1,6 +1,6 @@
 # AEH submissions
 
-Plugin authors can start with the pairwise walkthrough linked from the owner guide. This reference explains the YAML fields, judges and fixtures that `abeval` consumes. The framework also includes a standalone submission to inspect alongside the catalog example. [Plugin owner guide](https://github.com/RHEcosystemAppEng/agentic-plugins/blob/9432d2575500be37415962c740623ffc58d55f86/docs/native-plugin-publication.md) · [Standalone example](../submissions/aeh-pairwise-example/)
+Plugin authors can start with the pairwise walkthrough linked from the owner guide. This reference explains the YAML fields, judges and fixtures that `abeval` consumes. The framework also includes a standalone submission to inspect alongside the catalog example. [Plugin owner guide](https://github.com/RHEcosystemAppEng/agentic-plugins/blob/b7ddd5d5e535e6ef3c616bcbed99982212a077f0/docs/native-plugin-publication.md) · [Standalone example](../submissions/aeh-pairwise-example/)
 
 Catalog skills live under `<pack>/skills/<skill>/SKILL.md`. An optional AEH
 submission lives at `submissions/<pack>/<skill>/` and contains:
@@ -172,7 +172,7 @@ judge can zero a scored case. To require every case to satisfy a workflow
 check, set its `min_pass_rate` to `1.0` under `thresholds`. The final
 pairwise judge compares the two arms after their individual cases have been scored.
 
-The [CVE example](https://github.com/RHEcosystemAppEng/agentic-plugins/blob/9432d2575500be37415962c740623ffc58d55f86/submissions/rh-sre/cve-validation/eval-treatment.yaml)
+The [CVE example](https://github.com/RHEcosystemAppEng/agentic-plugins/blob/b7ddd5d5e535e6ef3c616bcbed99982212a077f0/submissions/rh-sre/cve-validation/eval-treatment.yaml)
 inherits per-case checks, updates the task rubric and adds a comparison judge.
 [Review and trial settings](konflux-integration-guide.md#model-settings-in-the-rh-sre-push)
 explain which fields affect each model call.

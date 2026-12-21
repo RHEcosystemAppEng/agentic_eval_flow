@@ -55,7 +55,7 @@ is 50%. If both arms pass the same number of cases, uplift is **0 percentage
 points**. A required Boolean check can zero the reward even when the judge
 prefers the report. With six matched cases, moving from four passes to six
 adds **33.3 percentage points**. Check the per-case rewards and errors before
-interpreting either number. [Worked examples](https://github.com/RHEcosystemAppEng/agentic-plugins/blob/9432d2575500be37415962c740623ffc58d55f86/docs/tier-2-pairwise.md#interpret-the-scores)
+interpreting either number. [Worked examples](https://github.com/RHEcosystemAppEng/agentic-plugins/blob/b7ddd5d5e535e6ef3c616bcbed99982212a077f0/docs/tier-2-pairwise.md#interpret-the-scores)
 
 ## Chains result and full archive
 

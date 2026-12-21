@@ -130,7 +130,7 @@ and the retained quality/security report contract.
 <summary>Optional Podman/Docker scanning</summary>
 
 For container-isolated Tier 1 scanning, use the runner selected by the plugin's
-PipelineRuns. From the [rh-sre checkout](https://github.com/RHEcosystemAppEng/agentic-plugins/blob/9432d2575500be37415962c740623ffc58d55f86/docs/native-plugin-publication.md)
+PipelineRuns. From the [rh-sre checkout](https://github.com/RHEcosystemAppEng/agentic-plugins/blob/b7ddd5d5e535e6ef3c616bcbed99982212a077f0/docs/native-plugin-publication.md)
 with Mike Farah's `yq` v4, Podman and registry access, run the following.
 See [runtime pins](images.md#read-the-consumer-pins) for the release checks.
 

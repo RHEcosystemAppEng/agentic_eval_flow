@@ -41,7 +41,7 @@ both flags can use the same reference. No scanner image is selected implicitly.
 ## Read the consumer pins
 
 From the GitHub plugin checkout, use Mike Farah's `yq` v4 to read the
-[PR](https://github.com/RHEcosystemAppEng/agentic-plugins/blob/9432d2575500be37415962c740623ffc58d55f86/.tekton/rh-sre-pull-request.yaml) and [push](https://github.com/RHEcosystemAppEng/agentic-plugins/blob/9432d2575500be37415962c740623ffc58d55f86/.tekton/rh-sre-push.yaml)
+[PR](https://github.com/RHEcosystemAppEng/agentic-plugins/blob/b7ddd5d5e535e6ef3c616bcbed99982212a077f0/.tekton/rh-sre-pull-request.yaml) and [push](https://github.com/RHEcosystemAppEng/agentic-plugins/blob/b7ddd5d5e535e6ef3c616bcbed99982212a077f0/.tekton/rh-sre-push.yaml)
 parameters. Each line prints a role and its immutable pullspec.
 
 ```sh

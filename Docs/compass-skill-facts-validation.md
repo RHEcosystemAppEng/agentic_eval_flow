@@ -11,7 +11,7 @@ existing values, the Skillsaw finding count, and the SkillSpector risk score.
 The evaluator produces evidence. When a separate scenario is installed and
 the triggering Component opts in, the [publication PipelineRun](https://github.com/RHEcosystemAppEng/konflux-ai5-evaluation/blob/main/pipelines/compass-publication/compass-publication.yaml)
 verifies the Snapshot before writing to Compass. See [signed Component skill
-scores](component-score-evidence.md) and [how to inspect the build](https://github.com/RHEcosystemAppEng/agentic-plugins/blob/9432d2575500be37415962c740623ffc58d55f86/docs/evaluation-pipelines.md).
+scores](component-score-evidence.md) and [how to inspect the build](https://github.com/RHEcosystemAppEng/agentic-plugins/blob/b7ddd5d5e535e6ef3c616bcbed99982212a077f0/docs/evaluation-pipelines.md).
 The table identifies evidence gaps as well as available observations.
 
 The row numbers below refer to the [AI Skill Scorecard](https://docs.google.com/spreadsheets/d/1wsvAftNIdVXqGQXNXYHgd-gcZOpvXm1nebTP7jVK0dU/edit?gid=1245265869#gid=1245265869).
