@@ -2,15 +2,15 @@
 
 Use `skill-evaluator` for the CLI and [its two images](images.md#ci).
 The [shared catalog](https://github.com/RHEcosystemAppEng/konflux-ai5-evaluation/blob/main/README.md) maintains the reusable Pipeline and Tasks.
-The consuming [GitHub PR](https://github.com/RHEcosystemAppEng/agentic-plugins/blob/9d7589a95411f2931d15bf75d20d027545c014ca/.tekton/rh-sre-pull-request.yaml) and
-[push](https://github.com/RHEcosystemAppEng/agentic-plugins/blob/9d7589a95411f2931d15bf75d20d027545c014ca/.tekton/rh-sre-push.yaml) definitions select exact digests.
+The consuming [GitHub PR](https://github.com/RHEcosystemAppEng/agentic-plugins/blob/9fe17c24c1dfd4063ea8dad32af22f0a02d540b8/.tekton/rh-sre-pull-request.yaml) and
+[push](https://github.com/RHEcosystemAppEng/agentic-plugins/blob/9fe17c24c1dfd4063ea8dad32af22f0a02d540b8/.tekton/rh-sre-push.yaml) definitions select exact digests.
 
 ## Model settings in the rh-sre push
 
 | Work | Configuration | Credential location |
 |---|---|---|
 | Skill and submission reviews | `skill-review: 'true'`, `submission-review: 'on'` and `llm-model: rits/zai-org/glm-5-3` | Konflux review Secret |
-| Agent | `models.skill` in the [control](https://github.com/RHEcosystemAppEng/agentic-plugins/blob/9d7589a95411f2931d15bf75d20d027545c014ca/submissions/rh-sre/cve-validation/eval-control.yaml), inherited by [treatment](https://github.com/RHEcosystemAppEng/agentic-plugins/blob/9d7589a95411f2931d15bf75d20d027545c014ca/submissions/rh-sre/cve-validation/eval-treatment.yaml) | Trial namespace provider Secret |
+| Agent | `models.skill` in the [control](https://github.com/RHEcosystemAppEng/agentic-plugins/blob/9fe17c24c1dfd4063ea8dad32af22f0a02d540b8/submissions/rh-sre/cve-validation/eval-control.yaml), inherited by [treatment](https://github.com/RHEcosystemAppEng/agentic-plugins/blob/9fe17c24c1dfd4063ea8dad32af22f0a02d540b8/submissions/rh-sre/cve-validation/eval-treatment.yaml) | Trial namespace provider Secret |
 | Scoring and comparison | `models.judge` and per-judge settings in the profiles | Provider credentials in the execution environment for each judge |
 
 The push leaves both agent and judge overrides unset. The profiles use GLM 5.3

@@ -175,7 +175,7 @@ judge can zero a scored case. To require every case to satisfy a workflow
 check, set its `min_pass_rate` to `1.0` under `thresholds`. The final
 pairwise judge compares the two arms after their individual cases have been scored.
 
-The [CVE example](https://github.com/RHEcosystemAppEng/agentic-plugins/blob/9d7589a95411f2931d15bf75d20d027545c014ca/submissions/rh-sre/cve-validation/eval-treatment.yaml)
+The [CVE example](https://github.com/RHEcosystemAppEng/agentic-plugins/blob/9fe17c24c1dfd4063ea8dad32af22f0a02d540b8/submissions/rh-sre/cve-validation/eval-treatment.yaml)
 inherits per-case checks, updates the task rubric and adds a comparison judge.
 [Review and trial settings](konflux-integration-guide.md#model-settings-in-the-rh-sre-push)
 explain which fields affect each model call.

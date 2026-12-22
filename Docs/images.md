@@ -3,7 +3,7 @@
 The [Konflux builds](#ci) on `skill-evaluator` supply the two **evaluation** images used by rh-sre.
 The runner image contains the evaluator and [Agent Eval Harness (AEH) v1.73.0](https://github.com/fullsend-ai/agent-eval-harness/tree/v1.73.0). The trial image supplies the environment where the agent works on a case.
 
-For packaging, evidence verification, catalog reads and optional Compass publication, use the [plugin tools image](https://github.com/RHEcosystemAppEng/konflux-ai5-evaluation/blob/66e74146dc6120b06186cbcd910e44fc86bde153/docs/onboarding.md#choose-the-plugin-tools-image). Changing that image leaves the runner and trial images unchanged.
+For packaging, evidence verification, catalog reads and optional Compass publication, use the [plugin tools image](https://github.com/RHEcosystemAppEng/konflux-ai5-evaluation/blob/d557aa69710c0bfe1775566d5333ab481355f8b3/docs/onboarding.md#choose-the-plugin-tools-image). Changing that image leaves the runner and trial images unchanged.
 Start with [the consumer pins](#read-the-consumer-pins) to reproduce a run.
 The Make targets below are for local builds and manual publication.
 
@@ -44,7 +44,7 @@ both flags can use the same reference. No scanner image is selected implicitly.
 ## Read the consumer pins
 
 From the GitHub plugin checkout, use Mike Farah's `yq` v4 to read the
-[PR](https://github.com/RHEcosystemAppEng/agentic-plugins/blob/9d7589a95411f2931d15bf75d20d027545c014ca/.tekton/rh-sre-pull-request.yaml) and [push](https://github.com/RHEcosystemAppEng/agentic-plugins/blob/9d7589a95411f2931d15bf75d20d027545c014ca/.tekton/rh-sre-push.yaml)
+[PR](https://github.com/RHEcosystemAppEng/agentic-plugins/blob/9fe17c24c1dfd4063ea8dad32af22f0a02d540b8/.tekton/rh-sre-pull-request.yaml) and [push](https://github.com/RHEcosystemAppEng/agentic-plugins/blob/9fe17c24c1dfd4063ea8dad32af22f0a02d540b8/.tekton/rh-sre-push.yaml)
 parameters. Each line prints a role and its immutable pullspec.
 
 ```sh
