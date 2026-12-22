@@ -1,7 +1,7 @@
 # Integrate the evaluator with a Konflux Component
 
 Use `skill-evaluator` for the CLI and [its two images](images.md#ci).
-The [shared catalog](https://github.com/RHEcosystemAppEng/konflux-ai5-evaluation/blob/main/README.md) maintains the reusable Pipeline and Tasks.
+The [shared catalog](https://github.com/RHEcosystemAppEng/konflux-ai5-evaluation/blob/3b7140f39caf02e6b9bfe1e4c39ba11c1ca78e64/README.md) maintains the reusable Pipeline and Tasks.
 The consuming [GitHub PR](https://github.com/RHEcosystemAppEng/agentic-plugins/blob/9fe17c24c1dfd4063ea8dad32af22f0a02d540b8/.tekton/rh-sre-pull-request.yaml) and
 [push](https://github.com/RHEcosystemAppEng/agentic-plugins/blob/9fe17c24c1dfd4063ea8dad32af22f0a02d540b8/.tekton/rh-sre-push.yaml) definitions select exact digests.
 
@@ -105,7 +105,7 @@ its exit code describes the whole run, including earlier failed phases.
 * For a publication error, check the Task's `attach-oci-reports` and `emit-results` steps. `TEST_OUTPUT_PUBLICATION` covers the OCI receipt. Without a requested attachment it is `SKIPPED`.
 * A missing score calls for checking the score contract, requested tiers, scanner availability and per-skill reports. Preserve unavailable values. The framework keeps the full evidence even when a market only requires a subset of checks.
 
-Framework maintainers build the evaluator and trial images. Catalog maintainers test the Tekton Tasks and publish Task bundles. Source repository owners consume the approved digests in their PipelineRuns. The managed team maintains producer approvals, EC policies and releases. [Runtime image runbook](images.md) · [Shared Task catalog](https://github.com/RHEcosystemAppEng/konflux-ai5-evaluation/blob/main/README.md) · [Tenant runbook](https://gitlab.cee.redhat.com/ai5-marketplace/plugin-pipeline/-/blob/per-plugin-componnent/RUNBOOK.md)
+Framework maintainers build the evaluator and trial images. Catalog maintainers test the Tekton Tasks and publish Task bundles. Source repository owners consume the approved digests in their PipelineRuns. The managed team maintains producer approvals, EC policies and releases. [Runtime image runbook](images.md) · [Shared Task catalog](https://github.com/RHEcosystemAppEng/konflux-ai5-evaluation/blob/3b7140f39caf02e6b9bfe1e4c39ba11c1ca78e64/README.md)
 
 ## Migrating to CLI 0.8
 

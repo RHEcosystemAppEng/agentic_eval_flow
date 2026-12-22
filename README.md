@@ -16,7 +16,7 @@ to a GitHub plugin, the shared Tekton catalog and the managed policy checks.
 | Author a Tier 2 pairwise submission | Start with the [pairwise tutorial](https://github.com/RHEcosystemAppEng/agentic-plugins/blob/konflux-p02/docs/tier-2-pairwise.md). Look up YAML fields and judges in [submission formats](Docs/submission-formats.md). |
 | Try the CLI or interpret a run | [Install below](#install), then use the [CLI reference](Docs/cli.md) |
 | Change an evaluator or trial runtime | [Build and verify images](Docs/images.md) |
-| Integrate results into a Tekton build | [Batch and report contract](Docs/konflux-integration-guide.md) and [shared Task catalog on `main`](https://github.com/RHEcosystemAppEng/konflux-ai5-evaluation/blob/main/README.md) |
+| Integrate results into a Tekton build | [Batch and report contract](Docs/konflux-integration-guide.md) and [shared Task catalog](https://github.com/RHEcosystemAppEng/konflux-ai5-evaluation/blob/3b7140f39caf02e6b9bfe1e4c39ba11c1ca78e64/README.md) |
 
 ## Install
 

@@ -3,7 +3,7 @@
 The [Konflux builds](#ci) on `skill-evaluator` supply the two **evaluation** images used by rh-sre.
 The runner image contains the evaluator and [Agent Eval Harness (AEH) v1.73.0](https://github.com/fullsend-ai/agent-eval-harness/tree/v1.73.0). The trial image supplies the environment where the agent works on a case.
 
-For packaging, evidence verification, catalog reads and optional Compass publication, use the [plugin tools image](https://github.com/RHEcosystemAppEng/konflux-ai5-evaluation/blob/d557aa69710c0bfe1775566d5333ab481355f8b3/docs/onboarding.md#choose-the-plugin-tools-image). Changing that image leaves the runner and trial images unchanged.
+For packaging, evidence verification, catalog reads and optional Compass publication, use the [plugin tools image](https://github.com/RHEcosystemAppEng/konflux-ai5-evaluation/blob/3b7140f39caf02e6b9bfe1e4c39ba11c1ca78e64/docs/onboarding.md#choose-the-plugin-tools-image). Changing that image leaves the runner and trial images unchanged.
 Start with [the consumer pins](#read-the-consumer-pins) to reproduce a run.
 The Make targets below are for local builds and manual publication.
 
@@ -63,7 +63,7 @@ done
 For a rollout, collect each successful push build's `IMAGE_URL`, `IMAGE_DIGEST`
 and source revision. Confirm that the runner and trial agree on AEH and its patch.
 Check registry access from each cluster. Coordinate the new digests with the
-[policy maintainers](https://gitlab.cee.redhat.com/ai5-marketplace/plugin-pipeline/-/blob/per-plugin-componnent/docs/MAINTAINING.md) and update both PipelineRuns.
+tenant’s policy maintainers and update both PipelineRuns.
 Validate a submission with the candidate runner and run a pairwise smoke test
 before relying on a new combination. Compare the build's resolved images with
 the approved digests when troubleshooting.
